@@ -18,7 +18,6 @@ import {
   mediaSrc,
   previewStudioClip,
   pairStudioCues,
-  deriveStudioFemaleVariant,
   quickCreateStudioExercise,
   reparseStudioTask,
   replaceStudioSource,
@@ -1812,6 +1811,76 @@ export function StudioPage() {
     )
   }
 
+  async function quickBindAndAttach(
+    r: Row,
+    kind: 'demo' | 'highlight',
+    mode: 'candidate' | 'create',
+  ) {
+    if (kind === 'demo') {
+      if (!sel || !assertDemoDuration(sel)) return
+    } else {
+      const range = ensureHighlightSel()
+      if (!range || !assertHighlightDuration(range)) return
+    }
+    let boundPatch: Partial<StudioExerciseDraft> | null = null
+    if (mode === 'candidate') {
+      const top = r.ex.candidates?.[0]
+      if (!top) return
+      adoptCandidate(r.ex, top)
+      boundPatch = {
+        exercise_id: String(top.id),
+        exercise_name: top.name_zh,
+        sku_missing: false,
+      }
+    } else {
+      const name = (r.ex.spoken_name || r.ex.exercise_name || '').trim() || '新动作'
+      const created = await onQuickCreate({ ...r.ex, media_status: 'uncut' }, name)
+      if (!created?.exercise_id) return
+      boundPatch = created
+    }
+    const mergedEx: StudioExerciseDraft = { ...r.ex, ...boundPatch }
+    setActiveRowId(r.ex.id)
+    if (kind === 'demo') {
+      setDemoPickOpen(false)
+      await onAttachDemoNow(
+        {
+          ...mergedEx,
+          snippet: { ...mergedEx.snippet, start: sel!.start, end: sel!.end },
+          attach_demo: true,
+        },
+        { writeToLibrary: true, skuHasDemo: mode === 'create' ? false : skuHasDemo(r.ex.candidates?.[0]) },
+      )
+    } else {
+      const range = ensureHighlightSel()!
+      setHighlightPickOpen(false)
+      await onAttachHighlightNow(
+        {
+          ...mergedEx,
+          highlight_snippet: { start: range.start, end: range.end },
+          attach_highlight: true,
+        },
+        { writeToLibrary: true, skuHasHighlight: mode === 'create' ? false : skuHasHighlight(r.ex.candidates?.[0]) },
+      )
+    }
+  }
+
+  function markSelPoint(edge: 'start' | 'end') {
+    if (!duration) return
+    const v = videoRef.current
+    const t = Math.max(0, Math.min(duration, v ? v.currentTime : curTime))
+    let next: { start: number; end: number }
+    if (edge === 'start') {
+      const curEnd = sel?.end ?? Math.min(duration, t + 5)
+      next = curEnd > t + 0.5 ? { start: t, end: curEnd } : { start: t, end: Math.min(duration, t + 5) }
+    } else {
+      const curStart = sel?.start ?? Math.max(0, t - 5)
+      next = t > curStart + 0.5 ? { start: curStart, end: t } : { start: Math.max(0, t - 5), end: t }
+    }
+    setSel(next)
+    lockZoomAround(next)
+    toast.ok(edge === 'start' ? `起点设为 ${fmtPrecise(next.start)}` : `终点设为 ${fmtPrecise(next.end)}`)
+  }
+
   function clearRowHighlight(rowId: string, opts?: { quiet?: boolean }) {
     const row = rows.find((r) => r.ex.id === rowId)?.ex
     if (!row) return
@@ -2107,43 +2176,9 @@ export function StudioPage() {
 
   const isFemalePlan = (draft.scene_tag || '') === '女性专项'
 
-  async function onDeriveFemale(ex: StudioExerciseDraft, sourceId: string, sourceName?: string) {
-    if (activeId == null || !sourceId) return null
-    const label = sourceName || sourceId
-    if (!window.confirm(`从「${label}」派生女版 SKU？将复制分类 / 要领，示范需另截。`)) return null
-    setBusy(true)
-    try {
-      const res = await deriveStudioFemaleVariant({
-        task_id: activeId,
-        source_exercise_id: sourceId,
-        row_id: ex.id,
-        copy_cues: true,
-      })
-      const female = res.exercise
-      const patch: Partial<StudioExerciseDraft> = {
-        exercise_id: female.id,
-        exercise_name: female.name_zh,
-        traffic: 'green',
-        match_score: 100,
-        match_confidence: 1,
-        sku_missing: false,
-      }
-      patchExercise(ex.id, patch)
-      setBindPickerOpen(false)
-      toast.ok(res.created ? `已派生 · ${female.name_zh}` : `已关联 · ${female.name_zh}`)
-      void reloadList()
-      return patch
-    } catch (err: unknown) {
-      toast.err(err instanceof Error ? err.message : '派生女版失败')
-      return null
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function onQuickCreate(ex: StudioExerciseDraft) {
+  async function onQuickCreate(ex: StudioExerciseDraft, preferredName?: string) {
     if (activeId == null) return null
-    const name = (ex.spoken_name || ex.exercise_name || '').trim() || '新动作'
+    const name = (preferredName || ex.spoken_name || ex.exercise_name || '').trim() || '新动作'
     const key = normExerciseName(name)
     setBusy(true)
     try {
@@ -2228,23 +2263,21 @@ export function StudioPage() {
     if (activeId == null) return
     const writeToLibrary = Boolean(opts?.writeToLibrary) || isExerciseOnly
     let exerciseId = ex.exercise_id
-    if (!exerciseId) {
-      if (!isExerciseOnly) {
-        toast.err(
-          writeToLibrary
-            ? '写入动作库前请先绑已有动作，或到详情新建'
-            : '请先对应到库里的动作（或新建），再切示范',
-        )
+    if (writeToLibrary) {
+      if (!exerciseId) {
+        if (!isExerciseOnly) {
+          toast.err('写入动作库前请先绑已有动作，或点行内新建')
+          return
+        }
+        // 仅「动作素材」模式允许切片时顺手新建 SKU
+        const created = await onQuickCreate({ ...ex, media_status: 'uncut' })
+        exerciseId = created?.exercise_id || null
+        if (!exerciseId) return
+      }
+      if (ex.sku_missing) {
+        toast.err('原绑定已失效，请重新绑库后再写入库')
         return
       }
-      // 仅「动作素材」模式允许切片时顺手新建 SKU
-      const created = await onQuickCreate({ ...ex, media_status: 'uncut' })
-      exerciseId = created?.exercise_id || null
-      if (!exerciseId) return
-    }
-    if (!exerciseId && ex.sku_missing) {
-      toast.err('原绑定已失效，请重新绑库后再切示范')
-      return
     }
     const range = clipRangeFor(ex)
     if (!range) {
@@ -2268,7 +2301,7 @@ export function StudioPage() {
     try {
       const res = await attachStudioDemo({
         task_id: activeId,
-        exercise_id: exerciseId,
+        exercise_id: exerciseId || undefined,
         start: range.start,
         end: range.end,
         row_id: ex.id,
@@ -2281,7 +2314,7 @@ export function StudioPage() {
       }
       const pin = { demo: demoUrl, cover: coverUrl }
       const patch: Partial<StudioExerciseDraft> = {
-        exercise_id: exerciseId,
+        ...(exerciseId ? { exercise_id: exerciseId } : {}),
         attach_demo: true,
         replace_demo: writeToLibrary,
         write_library: writeToLibrary,
@@ -2319,22 +2352,20 @@ export function StudioPage() {
     if (activeId == null) return
     const writeToLibrary = opts?.writeToLibrary ?? isExerciseOnly
     let exerciseId = ex.exercise_id
-    if (!exerciseId) {
-      if (!isExerciseOnly) {
-        toast.err(
-          writeToLibrary
-            ? '写入动作库前请先绑已有动作，或到详情新建'
-            : '请先对应到库里的动作（或新建），再切教学视频',
-        )
+    if (writeToLibrary) {
+      if (!exerciseId) {
+        if (!isExerciseOnly) {
+          toast.err('写入动作库前请先绑已有动作，或点行内新建')
+          return
+        }
+        const created = await onQuickCreate({ ...ex, media_status: 'uncut' })
+        exerciseId = created?.exercise_id || null
+        if (!exerciseId) return
+      }
+      if (ex.sku_missing) {
+        toast.err('原绑定已失效，请重新绑库后再写入库')
         return
       }
-      const created = await onQuickCreate({ ...ex, media_status: 'uncut' })
-      exerciseId = created?.exercise_id || null
-      if (!exerciseId) return
-    }
-    if (!exerciseId && ex.sku_missing) {
-      toast.err('原绑定已失效，请重新绑库后再切教学视频')
-      return
     }
     const range = clipHighlightRangeFor(ex)
     if (!range) {
@@ -2358,7 +2389,7 @@ export function StudioPage() {
     try {
       const res = await attachStudioHighlight({
         task_id: activeId,
-        exercise_id: exerciseId,
+        exercise_id: exerciseId || undefined,
         start: range.start,
         end: range.end,
         row_id: ex.id,
@@ -2371,7 +2402,7 @@ export function StudioPage() {
       }
       const pin = { highlight: highlightUrl, cover: coverUrl }
       const patch: Partial<StudioExerciseDraft> = {
-        exercise_id: exerciseId,
+        ...(exerciseId ? { exercise_id: exerciseId } : {}),
         attach_highlight: true,
         write_highlight_library: writeToLibrary,
         highlight_url: res.highlight?.highlight_url || null,
@@ -3217,6 +3248,24 @@ export function StudioPage() {
           <div className="selbar-actions">
             <button
               type="button"
+              className="btn sm"
+              disabled={!duration}
+              onClick={() => markSelPoint('start')}
+              title="把当前视频播放时刻设为起点"
+            >
+              设为起点
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={!duration}
+              onClick={() => markSelPoint('end')}
+              title="把当前视频播放时刻设为终点"
+            >
+              设为终点
+            </button>
+            <button
+              type="button"
               className="btn sm sel-secondary"
               disabled={!sel}
               onClick={() => playSelection(sel, { loop: true })}
@@ -3549,11 +3598,6 @@ export function StudioPage() {
     }
     const boundId = ex.exercise_id ? String(ex.exercise_id) : ''
     const bound = Boolean(boundId)
-    const boundLooksMale =
-      isFemalePlan &&
-      bound &&
-      !String(ex.exercise_name || '').includes('·女') &&
-      !(cands.find((c) => String(c.id) === boundId)?.is_female_variant)
     // 抽屉未绑时始终展开列表；卡片 / 已绑收起后点重选再展开
     const showPicker = variant === 'drawer' ? !bound || bindPickerOpen : !bound || bindPickerOpen
 
@@ -3578,20 +3622,9 @@ export function StudioPage() {
             >
               重选
             </button>
-            {boundLooksMale ? (
-              <button
-                type="button"
-                className="btn sm"
-                disabled={busy}
-                title="女计划勿绑男版写示范"
-                onClick={() => void onDeriveFemale(ex, boundId, ex.exercise_name || undefined)}
-              >
-                派生女版
-              </button>
-            ) : null}
           </div>
-          {boundLooksMale ? (
-            <p className="field-hint muted">可直接切片挂本计划；若要单独沉淀女版要领再派生</p>
+          {isFemalePlan ? (
+            <p className="field-hint muted">女性专项：切片示范与要领默认只挂本计划，不覆盖总库</p>
           ) : null}
         </div>
       )
@@ -3637,10 +3670,6 @@ export function StudioPage() {
           {options.map((c) => {
             const on = c.id === boundId
             const meta = [c.muscle, c.gear].filter(Boolean).join(' · ')
-            const showDerive =
-              isFemalePlan &&
-              !c.is_female_variant &&
-              (c.prefer_derive_female || !c.has_female_variant || Boolean(c.reason?.includes('建议派生女版')))
             return (
               <li key={c.id} className="bind-sku-row">
                 <button
@@ -3651,12 +3680,6 @@ export function StudioPage() {
                       setBindPickerOpen(false)
                       return
                     }
-                    if (isFemalePlan && showDerive) {
-                      const go = window.confirm(
-                        `「${c.name_zh}」是通用/男版。女计划建议先派生女版再绑，继续直接绑定？`,
-                      )
-                      if (!go) return
-                    }
                     const hit =
                       bindHits.find((h) => String(h.id) === c.id) ||
                       cands.find((h) => String(h.id) === c.id) ||
@@ -3666,7 +3689,6 @@ export function StudioPage() {
                 >
                   <span className="bind-sku-name">
                     {c.name_zh}
-                    {c.is_female_variant ? <em> · 女</em> : null}
                     {on ? <em> · 当前</em> : null}
                   </span>
                   <span className="bind-sku-meta muted">
@@ -3674,16 +3696,6 @@ export function StudioPage() {
                     <span className="num"> · {c.id}</span>
                   </span>
                 </button>
-                {showDerive ? (
-                  <button
-                    type="button"
-                    className="btn sm bind-sku-derive"
-                    disabled={busy}
-                    onClick={() => void onDeriveFemale(ex, c.id, c.name_zh)}
-                  >
-                    派生女版
-                  </button>
-                ) : null}
               </li>
             )
           })}
@@ -3693,12 +3705,13 @@ export function StudioPage() {
               className="bind-sku-item create"
               disabled={busy}
               onClick={() => {
-                void onQuickCreate(ex).then((patch) => {
+                const candidateName = bindFilter.trim() || undefined
+                void onQuickCreate(ex, candidateName).then((patch) => {
                   if (patch) setBindPickerOpen(false)
                 })
               }}
             >
-              新建
+              新建「{bindFilter.trim() || ex.spoken_name || ex.exercise_name || '新动作'}」
             </button>
           </li>
         </ul>
@@ -4581,37 +4594,50 @@ export function StudioPage() {
                         <button
                           type="button"
                           className="btn sm"
-                          disabled={busy || lib.kind === 'stale' || lib.kind === 'unbound'}
-                          title={
-                            lib.kind === 'bound'
-                              ? '只挂本计划，不改动作库'
-                              : '先对应库动作后再切'
-                          }
+                          disabled={busy}
+                          title="只挂本计划，不改动作库（未绑库也可切）"
                           onClick={() => void attachDemoToRow(r, false)}
                         >
                           挂本计划
                         </button>
-                        <button
-                          type="button"
-                          className="btn sm accent-fill"
-                          disabled={busy || !canWriteLib}
-                          title={
-                            lib.kind === 'stale'
-                              ? '原绑定已失效，请重绑'
-                              : lib.kind === 'unbound'
-                                ? '库里没有对应：先绑已有或详情新建'
-                                : lib.hasDemo === true
-                                  ? '替换该 SKU 现有示范'
-                                  : '补进动作库示范'
-                          }
-                          onClick={() => void attachDemoToRow(r, true)}
-                        >
-                          {lib.kind === 'unbound' || lib.kind === 'stale'
-                            ? '需先绑库'
-                            : lib.hasDemo === true
-                              ? '替换库示范'
-                              : '补进库'}
-                        </button>
+                        {canWriteLib ? (
+                          <button
+                            type="button"
+                            className="btn sm accent-fill"
+                            disabled={busy}
+                            title={
+                              lib.hasDemo === true
+                                ? '替换该 SKU 现有示范'
+                                : '补进动作库示范'
+                            }
+                            onClick={() => void attachDemoToRow(r, true)}
+                          >
+                            {lib.hasDemo === true ? '替换库示范' : '补进库'}
+                          </button>
+                        ) : (
+                          <>
+                            {r.ex.candidates?.[0] ? (
+                              <button
+                                type="button"
+                                className="btn sm"
+                                disabled={busy}
+                                title={`直接绑为「${r.ex.candidates[0].name_zh}」并写入库`}
+                                onClick={() => void quickBindAndAttach(r, 'demo', 'candidate')}
+                              >
+                                绑「{r.ex.candidates[0].name_zh}」并入库
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              className="btn sm accent-fill"
+                              disabled={busy}
+                              title={`新建动作「${name}」并写入库`}
+                              onClick={() => void quickBindAndAttach(r, 'demo', 'create')}
+                            >
+                              新建并入库
+                            </button>
+                          </>
+                        )}
                       </>
                     )}
                   </div>
@@ -4691,37 +4717,50 @@ export function StudioPage() {
                         <button
                           type="button"
                           className="btn sm"
-                          disabled={busy || lib.kind === 'stale' || lib.kind === 'unbound'}
-                          title={
-                            lib.kind === 'bound'
-                              ? '只挂本计划，不改动作库'
-                              : '先对应库动作后再切'
-                          }
+                          disabled={busy}
+                          title="只挂本计划草稿，不改动作库"
                           onClick={() => void attachHighlightToRow(r, false)}
                         >
                           挂草稿
                         </button>
-                        <button
-                          type="button"
-                          className="btn sm accent-fill"
-                          disabled={busy || !canWriteLib}
-                          title={
-                            lib.kind === 'stale'
-                              ? '原绑定已失效，请重绑'
-                              : lib.kind === 'unbound'
-                                ? '库里没有对应：先绑已有或详情新建'
-                                : lib.hasHighlight === true
-                                  ? '替换该 SKU 现有教学视频'
-                                  : '补进动作库 highlight_video'
-                          }
-                          onClick={() => void attachHighlightToRow(r, true)}
-                        >
-                          {lib.kind === 'unbound' || lib.kind === 'stale'
-                            ? '需先绑库'
-                            : lib.hasHighlight === true
-                              ? '替换库教学'
-                              : '写入库'}
-                        </button>
+                        {canWriteLib ? (
+                          <button
+                            type="button"
+                            className="btn sm accent-fill"
+                            disabled={busy}
+                            title={
+                              lib.hasHighlight === true
+                                ? '替换该 SKU 现有教学视频'
+                                : '补进动作库 highlight_video'
+                            }
+                            onClick={() => void attachHighlightToRow(r, true)}
+                          >
+                            {lib.hasHighlight === true ? '替换库教学' : '写入库'}
+                          </button>
+                        ) : (
+                          <>
+                            {r.ex.candidates?.[0] ? (
+                              <button
+                                type="button"
+                                className="btn sm"
+                                disabled={busy}
+                                title={`直接绑为「${r.ex.candidates[0].name_zh}」并写入教学视频`}
+                                onClick={() => void quickBindAndAttach(r, 'highlight', 'candidate')}
+                              >
+                                绑「{r.ex.candidates[0].name_zh}」并入库
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              className="btn sm accent-fill"
+                              disabled={busy}
+                              title={`新建动作「${name}」并写入教学视频`}
+                              onClick={() => void quickBindAndAttach(r, 'highlight', 'create')}
+                            >
+                              新建并入库
+                            </button>
+                          </>
+                        )}
                       </>
                     )}
                   </div>

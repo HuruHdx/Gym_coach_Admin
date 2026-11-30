@@ -37,6 +37,22 @@
   margin-bottom: var(--sp-5);
 }
 
+.stats.stats-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.dash .cta-primary {
+  min-height: 40px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-md);
+  background: var(--accent);
+  padding: 0 16px;
+  color: var(--accent-ink);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+  cursor: pointer;
+}
+
 .stat {
   width: 100%;
   border: 1px solid var(--line);
@@ -136,6 +152,11 @@
   grid-template-columns: 72px repeat(5, minmax(54px, 1fr));
   gap: var(--sp-2);
   align-items: center;
+}
+
+.matrix-head.matrix-head-3,
+.matrix-row.matrix-row-3 {
+  grid-template-columns: 96px repeat(3, minmax(58px, 1fr));
 }
 
 .matrix-head {

@@ -3,17 +3,9 @@ import { Link, useNavigate } from 'react-router-dom'
 import { fetchOverview, mediaSrc, type OverviewStats } from '../lib/api'
 import './DashboardPage.css'
 
-const ROLE_LABELS: Record<string, string> = {
-  start: '起始',
-  end: '结束',
-  demo: '动图',
-  highlight_video: '高光',
-  tip: '纠错',
-}
-
 function heatClass(pct: number) {
-  if (pct >= 85) return 'heat hot'
-  if (pct >= 55) return 'heat mid'
+  if (pct >= 80) return 'heat hot'
+  if (pct >= 40) return 'heat mid'
   return 'heat'
 }
 
@@ -47,59 +39,61 @@ export function DashboardPage() {
     <div className="dash">
       <div className="head">
         <div>
-          <div className="eyebrow">Content Engineering Console</div>
-          <h1>动作资产控制台</h1>
-          <div className="sub">清洗入库后的真实库存 · 点击指标可下钻到 SKU 列表</div>
+          <div className="eyebrow">H5 Content Operations</div>
+          <h1>工作台</h1>
+          <div className="sub">聚焦 H5 精选动作可用率、计划缺图与用户未命中待办</div>
+        </div>
+        <div className="head-cta">
+          <button type="button" className="cta-primary" onClick={() => navigate('/studio')}>
+            打开内容工坊 →
+          </button>
         </div>
       </div>
 
-      {loading ? <div className="state">加载大盘…</div> : null}
+      {loading ? <div className="state">加载工作台…</div> : null}
       {error ? <div className="state error">{error}</div> : null}
 
       {t ? (
-        <section className="stats" aria-label="关键指标">
-          <button type="button" className="stat" onClick={() => navigate('/exercises')}>
-            <div className="stat-label">动作 SKU</div>
-            <div className="stat-value num">{t.exercises.toLocaleString()}</div>
-            <div className="stat-meta">全部入库</div>
-          </button>
+        <section className="stats stats-4" aria-label="核心待办">
           <button
             type="button"
             className="stat"
-            onClick={() => navigate('/exercises?coach_core=true')}
+            onClick={() => navigate('/exercises?coach_core=true&has_demo=false')}
           >
-            <div className="stat-label">主力动作</div>
+            <div className="stat-label">H5 精选主力</div>
             <div className="stat-value num">{t.coach_core.toLocaleString()}</div>
-            <div className="stat-meta">coach_core</div>
-          </button>
-          <button
-            type="button"
-            className="stat"
-            onClick={() => navigate('/exercises?media_state=frames_only')}
-          >
-            <div className="stat-label">有起势图占比</div>
-            <div className="stat-value num">{t.with_media_rate}%</div>
-            <div className="stat-meta num">{t.with_image_start.toLocaleString()} 条有图</div>
-          </button>
-          <button
-            type="button"
-            className="stat"
-            onClick={() => navigate('/exercises?coach_core=true')}
-          >
-            <div className="stat-label">主力精洗完成率</div>
-            <div className="stat-value num">{t.enrich_rate}%</div>
-            <div className="stat-meta num">
-              {t.enriched_core} / {t.coach_core}
+            <div className={`stat-meta ${(t.core_missing_demo ?? 0) > 0 ? 'alert' : ''}`}>
+              {t.core_with_demo ?? 0} 有示范 · 缺 {t.core_missing_demo ?? 0} 个 →
             </div>
           </button>
-          <button
-            type="button"
-            className="stat"
-            onClick={() => navigate('/exercises?needs_review=true')}
-          >
-            <div className="stat-label">待复核</div>
-            <div className="stat-value num">{t.needs_review.toLocaleString()}</div>
-            <div className={`stat-meta ${t.needs_review ? 'alert' : ''}`}>标记待修清单</div>
+          <button type="button" className="stat" onClick={() => navigate('/plans')}>
+            <div className="stat-label">已发布计划动作</div>
+            <div className="stat-value num">{(t.plan_rows_total ?? 0).toLocaleString()}</div>
+            <div className={`stat-meta ${(t.plan_rows_missing_demo ?? 0) > 0 ? 'alert' : ''}`}>
+              {(t.plan_rows_missing_demo ?? 0) > 0
+                ? `${t.plan_rows_missing_demo} 行缺示范/视频 →`
+                : '全部已配齐示范'}
+            </div>
+          </button>
+          <button type="button" className="stat" onClick={() => navigate('/ai-ops')}>
+            <div className="stat-label">用户未命中与差评</div>
+            <div className="stat-value num">
+              {((t.pending_misses ?? 0) + (t.pending_feedbacks ?? 0)).toLocaleString()}
+            </div>
+            <div
+              className={`stat-meta ${
+                (t.pending_misses ?? 0) + (t.pending_feedbacks ?? 0) > 0 ? 'alert' : ''
+              }`}
+            >
+              {t.pending_misses ?? 0} 未命中 · {t.pending_feedbacks ?? 0} 差评待看 →
+            </div>
+          </button>
+          <button type="button" className="stat" onClick={() => navigate('/studio')}>
+            <div className="stat-label">内容工坊队列</div>
+            <div className="stat-value num">{(t.studio_ready ?? 0).toLocaleString()}</div>
+            <div className="stat-meta num">
+              待确认 {t.studio_ready ?? 0} · 处理中 {t.studio_processing ?? 0}
+            </div>
           </button>
         </section>
       ) : null}
@@ -110,30 +104,150 @@ export function DashboardPage() {
             <section className="panel">
               <div className="panel-head">
                 <div className="panel-title">
-                  部位 × 素材覆盖 <span className="panel-note">主力动作 5 槽位</span>
+                  H5 高优待补动作 <span className="panel-note">优先补「计划引用多 + 主力缺示范」</span>
                 </div>
-                <Link className="link-btn" to="/exercises?coach_core=true">
-                  查看主力清单 →
+                <Link className="link-btn" to="/exercises?coach_core=true&has_demo=false">
+                  看全部缺示范 →
                 </Link>
               </div>
-              <div className="coverage">
-                <div className="matrix-head">
-                  <span />
-                  {Object.keys(ROLE_LABELS).map((role) => (
-                    <span key={role}>{ROLE_LABELS[role]}</span>
+              {data.priority_todos?.length ? (
+                <table className="asset-table">
+                  <thead>
+                    <tr>
+                      <th>动作</th>
+                      <th>部位 / 器械</th>
+                      <th>计划引用</th>
+                      <th>缺失项</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.priority_todos.map((item) => {
+                      const missing: string[] = []
+                      if (!item.has_demo) missing.push('循环示范')
+                      if (!item.enriched) missing.push('要点')
+                      return (
+                        <tr key={item.id} onClick={() => navigate(`/exercises/${item.id}`)}>
+                          <td>
+                            <div className="exercise">
+                              <span className="thumb">
+                                {mediaSrc(item.thumb_url) ? (
+                                  <img src={mediaSrc(item.thumb_url)!} alt="" />
+                                ) : (
+                                  '—'
+                                )}
+                              </span>
+                              <div>
+                                {item.name_zh}
+                                <div className="task-meta num">
+                                  #{item.id}
+                                  {item.coach_core ? ' · 主力' : ''}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          <td>
+                            <span className="tag">{item.muscle}</span>{' '}
+                            <span className="tag">{item.gear}</span>
+                          </td>
+                          <td className="num">
+                            {item.plan_refs ? `${item.plan_refs} 处` : '主力库'}
+                          </td>
+                          <td>
+                            <span className="task-state wait">{missing.join(' + ') || '待复核'}</span>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              ) : (
+                <div className="panel-body">主力动作和已发布计划均已配齐示范。</div>
+              )}
+            </section>
+
+            <section className="panel">
+              <div className="panel-head">
+                <div className="panel-title">最近编辑的动作</div>
+                <Link className="link-btn" to="/exercises">
+                  打开动作库 →
+                </Link>
+              </div>
+              <table className="asset-table">
+                <thead>
+                  <tr>
+                    <th>动作</th>
+                    <th>部位 / 器械</th>
+                    <th>状态</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.recent.map((item) => (
+                    <tr key={item.id} onClick={() => navigate(`/exercises/${item.id}`)}>
+                      <td>
+                        <div className="exercise">
+                          <span className="thumb">
+                            {mediaSrc(item.thumb_url) ? (
+                              <img src={mediaSrc(item.thumb_url)!} alt="" />
+                            ) : (
+                              '—'
+                            )}
+                          </span>
+                          <div>
+                            {item.name_zh}
+                            <div className="task-meta num">#{item.id}</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <span className="tag">{item.muscle}</span>{' '}
+                        <span className="tag">{item.gear}</span>
+                      </td>
+                      <td>
+                        <span className={`task-state ${item.has_demo ? '' : 'wait'}`}>
+                          {item.has_demo
+                            ? '有示范'
+                            : item.needs_review
+                              ? '待复核'
+                              : '无视频'}
+                        </span>
+                      </td>
+                    </tr>
                   ))}
+                </tbody>
+              </table>
+            </section>
+          </div>
+
+          <div className="stack">
+            <section className="panel">
+              <div className="panel-head">
+                <div className="panel-title">
+                  8 大部位精选可用度 <span className="panel-note">主力动作循环/教学覆盖</span>
+                </div>
+              </div>
+              <div className="coverage">
+                <div className="matrix-head matrix-head-3">
+                  <span />
+                  <span>循环示范</span>
+                  <span>教学视频</span>
+                  <span>起势静图</span>
                 </div>
                 {data.coverage.map((row) => (
-                  <div className="matrix-row" key={row.muscle}>
+                  <div className="matrix-row matrix-row-3" key={row.muscle}>
                     <button
                       type="button"
                       className="matrix-name"
-                      onClick={() => navigate(`/exercises?muscle=${encodeURIComponent(row.muscle)}&coach_core=true`)}
+                      onClick={() =>
+                        navigate(`/exercises?muscle=${encodeURIComponent(row.muscle)}&coach_core=true`)
+                      }
                     >
                       {row.muscle}
-                      <small className="num">{row.count}</small>
+                      <small className="num">
+                        {row.count} 主力
+                        {row.active_count != null ? ` / ${row.active_count} 精选` : ''}
+                      </small>
                     </button>
-                    {Object.keys(ROLE_LABELS).map((role) => {
+                    {(['demo', 'highlight_video', 'start'] as const).map((role) => {
                       const pct = row.slots[role] ?? 0
                       return (
                         <button
@@ -157,88 +271,34 @@ export function DashboardPage() {
 
             <section className="panel">
               <div className="panel-head">
-                <div className="panel-title">最近更新的动作</div>
-                <Link className="link-btn" to="/exercises">
-                  打开 SKU 库 →
-                </Link>
-              </div>
-              <table className="asset-table">
-                <thead>
-                  <tr>
-                    <th>动作</th>
-                    <th>靶区 / 器械</th>
-                    <th>风险</th>
-                    <th>素材槽位</th>
-                    <th>状态</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.recent.map((item) => (
-                    <tr key={item.id} onClick={() => navigate(`/exercises/${item.id}`)}>
-                      <td>
-                        <div className="exercise">
-                          <span className="thumb">
-                            {mediaSrc(item.thumb_url) ? (
-                              <img src={mediaSrc(item.thumb_url)!} alt="" />
-                            ) : (
-                              '—'
-                            )}
-                          </span>
-                          <div>
-                            {item.name_zh}
-                            <div className="task-meta num">SKU #{item.id}</div>
-                          </div>
-                        </div>
-                      </td>
-                      <td>
-                        <span className="tag">{item.sub_region || item.muscle}</span>{' '}
-                        <span className="tag">{item.gear}</span>
-                      </td>
-                      <td>{item.risk?.label || '—'}</td>
-                      <td>
-                        <span className="slots">
-                          {['start', 'end', 'demo', 'highlight_video', 'tip'].map((role) => (
-                            <i key={role} className={`slot ${item.slots[role] ? 'on' : ''}`} />
-                          ))}
-                        </span>
-                      </td>
-                      <td>
-                        <span className={`task-state ${item.needs_review ? 'wait' : ''}`}>
-                          {item.needs_review ? '待复核' : item.coach_core ? '主力' : '已入库'}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </section>
-          </div>
-
-          <div className="stack">
-            <section className="panel">
-              <div className="panel-head">
-                <div className="panel-title">内容健康度</div>
-                <span className="panel-note">主力精洗</span>
+                <div className="panel-title">库容概览</div>
+                <span className="panel-note">区分精选与生肉</span>
               </div>
               <div className="health">
                 <div
                   className="health-ring"
-                  style={{ ['--ring-pct' as string]: `${t?.enrich_rate ?? 0}%` }}
+                  style={{ ['--ring-pct' as string]: `${t?.demo_core_rate ?? t?.enrich_rate ?? 0}%` }}
                 >
-                  <strong className="num">{t?.enrich_rate ?? 0}%</strong>
+                  <strong className="num">{t?.demo_core_rate ?? 0}%</strong>
                 </div>
                 <div className="health-copy">
                   <div className="health-row">
-                    <span>精洗通过</span>
-                    <b className="num">{t?.enriched_core ?? 0}</b>
+                    <span>H5 精选正式库</span>
+                    <b className="num">{(t?.active_exercises ?? 0).toLocaleString()}</b>
                   </div>
                   <div className="health-row">
-                    <span>待人工复核</span>
+                    <span>主力要领已精修</span>
+                    <b className="num">
+                      {t?.enriched_core ?? 0} / {t?.coach_core ?? 0}
+                    </b>
+                  </div>
+                  <div className="health-row">
+                    <span>待复核动作</span>
                     <b className="num">{t?.needs_review ?? 0}</b>
                   </div>
                   <div className="health-row">
-                    <span>有起势图</span>
-                    <b className="num">{t?.with_image_start ?? 0}</b>
+                    <span>底层参考库总计</span>
+                    <b className="num">{(t?.exercises ?? 0).toLocaleString()}</b>
                   </div>
                 </div>
               </div>

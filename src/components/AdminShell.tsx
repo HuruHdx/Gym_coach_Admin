@@ -5,8 +5,8 @@ import { clearSession, getUsername } from '../lib/auth'
 import './AdminShell.css'
 
 const NAV = [
-  { to: '/dashboard', label: '资产大盘' },
-  { to: '/exercises', label: '动作 SKU' },
+  { to: '/dashboard', label: '工作台' },
+  { to: '/exercises', label: '动作库' },
   { to: '/plans', label: '计划模板' },
   { to: '/media-pool', label: '媒体池' },
   { to: '/studio', label: '内容工坊' },
@@ -68,7 +68,7 @@ export function AdminShell() {
             <span className="bad">● health 异常 · {healthError}</span>
           ) : health ? (
             <span className="ok">
-              ● 系统正常 · <span className="num">{health.exercises.toLocaleString()}</span> SKU
+              ● 系统正常 · <span className="num">{health.exercises.toLocaleString()}</span> 动作
             </span>
           ) : (
             <span>● 连接 API…</span>

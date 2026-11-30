@@ -33,7 +33,7 @@ const SCENE_TAGS = [
   '博主同款',
 ] as const
 
-const TARGET_MUSCLES = ['胸', '背', '肩', '腿', '臂', '核心'] as const
+const TARGET_MUSCLES = ['胸', '背', '肩', '臀', '腿', '臂', '核心'] as const
 
 type MetaForm = {
   title: string

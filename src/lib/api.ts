@@ -40,9 +40,14 @@ export type ExerciseListItem = {
   coach_core: boolean
   needs_review: boolean
   is_valid_exercise: boolean
+  secondary_muscles?: string[]
+  slot_roles?: string[]
   aliases: string[]
   thumb_url: string | null
   slots: Record<string, boolean>
+  has_demo?: boolean
+  has_highlight?: boolean
+  plan_refs?: number
   media_state: string
   risk: RiskInfo
   enriched: boolean
@@ -63,19 +68,33 @@ export type ExerciseListResult = {
 export type OverviewStats = {
   totals: {
     exercises: number
+    active_exercises?: number
     coach_core: number
+    core_with_demo?: number
+    core_missing_demo?: number
+    demo_core_rate?: number
     with_media_rate: number
     with_image_start: number
     enrich_rate: number
     enriched_core: number
     needs_review: number
     media_exercise_count: number
+    plan_rows_total?: number
+    plan_rows_missing_demo?: number
+    pending_misses?: number
+    pending_feedbacks?: number
+    studio_processing?: number
+    studio_ready?: number
   }
   coverage: Array<{
     muscle: string
     count: number
+    active_count?: number
+    demo_rate?: number
+    highlight_rate?: number
     slots: Record<string, number>
   }>
+  priority_todos?: ExerciseListItem[]
   recent: ExerciseListItem[]
 }
 
@@ -110,6 +129,7 @@ export type ExerciseDetail = {
   gear: string
   modality: string
   roles: string[]
+  secondary_muscles?: string[]
   slot_roles: string[]
   coach_core: boolean
   needs_review: boolean
@@ -141,6 +161,7 @@ export type ExerciseUpdatePayload = {
   needs_review?: boolean
   /** false = 从 H5 动作库下架（后台仍可见，可再上架） */
   is_valid_exercise?: boolean
+  secondary_muscles?: string[]
   joint_stress?: Record<string, string>
   instructions_zh?: string[]
   cues_zh?: string[]
@@ -175,6 +196,8 @@ export type ExerciseQuery = {
   coach_core?: boolean
   media_state?: string
   needs_review?: boolean
+  scope?: 'active' | 'pool' | 'hidden' | 'all' | string
+  has_demo?: boolean
   sort?: 'updated_desc' | 'name' | 'core' | string
   page?: number
   page_size?: number
@@ -272,6 +295,8 @@ export type ExerciseCreatePayload = {
   modality?: string
   coach_core?: boolean
   needs_review?: boolean
+  secondary_muscles?: string[]
+  slot_roles?: string[]
   aliases?: string[]
 }
 
@@ -1028,7 +1053,7 @@ export function writeStudioCues(payload: {
 
 export function attachStudioDemo(payload: {
   task_id: number
-  exercise_id: string
+  exercise_id?: string | null
   start: number
   end: number
   row_id?: string
@@ -1037,7 +1062,7 @@ export function attachStudioDemo(payload: {
 }) {
   return request<{
     ok: boolean
-    exercise_id: string
+    exercise_id?: string | null
     row_id?: string | null
     write_to_library?: boolean
     demo: { demo_url?: string; cover_url?: string }
@@ -1049,7 +1074,7 @@ export function attachStudioDemo(payload: {
 
 export function attachStudioHighlight(payload: {
   task_id: number
-  exercise_id: string
+  exercise_id?: string | null
   start: number
   end: number
   row_id?: string
@@ -1058,7 +1083,7 @@ export function attachStudioHighlight(payload: {
 }) {
   return request<{
     ok: boolean
-    exercise_id: string
+    exercise_id?: string | null
     row_id?: string | null
     write_to_library?: boolean
     highlight: { highlight_url?: string; cover_url?: string }

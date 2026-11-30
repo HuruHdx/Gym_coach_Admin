@@ -12,10 +12,8 @@ import {
 } from '../lib/api'
 import {
   GEARS,
-  MOVEMENT_PATTERNS,
   MUSCLES,
-  ROLE_KEYS,
-  SUB_REGIONS,
+  PLAN_SLOT_ROLES,
   formatUpdatedAt,
   parseBoolParam,
 } from '../lib/exerciseUi'
@@ -24,11 +22,35 @@ import './ExercisesPage.css'
 
 const PAGE_SIZE = 30
 
+const SCOPE_TABS = [
+  { value: 'active', label: '精选正式库' },
+  { value: 'pool', label: '待整理参考池' },
+  { value: 'all', label: '全量' },
+  { value: 'hidden', label: '已下架' },
+] as const
+
 function statusLabel(item: ExerciseListItem): { text: string; wait: boolean } {
+  if (!item.is_valid_exercise) return { text: '已下架', wait: true }
   if (item.needs_review) return { text: '待复核', wait: true }
-  if (item.media_state === 'none') return { text: '缺素材', wait: true }
+  if (!item.has_demo && item.media_state === 'none') return { text: '缺素材', wait: true }
   if (item.coach_core) return { text: '主力', wait: false }
-  return { text: '已入库', wait: false }
+  return { text: '可用', wait: false }
+}
+
+function mediaBadge(item: ExerciseListItem): { text: string; ready: boolean } {
+  if (item.has_demo && item.has_highlight) return { text: '示范 + 教学', ready: true }
+  if (item.has_demo) return { text: '循环示范', ready: true }
+  if (item.has_highlight) return { text: '教学视频', ready: true }
+  if (item.media_state === 'frames_only') return { text: '仅起止静图', ready: false }
+  return { text: '待补视频', ready: false }
+}
+
+function slotRoleLabels(roles: string[] | undefined): string {
+  if (!roles?.length) return ''
+  return roles
+    .map((r) => PLAN_SLOT_ROLES.find((x) => x.value === r)?.label || r)
+    .slice(0, 2)
+    .join(' / ')
 }
 
 function pageWindow(current: number, total: number): Array<number | '…'> {
@@ -57,24 +79,24 @@ export function ExercisesPage() {
   const tableWrapRef = useRef<HTMLDivElement>(null)
   const restoreScrollRef = useRef(takeExercisesScroll())
 
+  const scope = params.get('scope') || (params.get('q') ? 'all' : 'active')
+
   const query = useMemo(() => {
     const page = Math.max(1, Number(params.get('page') || 1) || 1)
     const sort = params.get('sort') || 'updated_desc'
     return {
       q: params.get('q') || undefined,
       muscle: params.get('muscle') || undefined,
-      sub_region: params.get('sub_region') || undefined,
       gear: params.get('gear') || undefined,
-      movement_pattern: params.get('movement_pattern') || undefined,
       coach_core: parseBoolParam(params.get('coach_core')),
       needs_review: parseBoolParam(params.get('needs_review')),
+      has_demo: parseBoolParam(params.get('has_demo')),
+      scope,
       sort,
       page,
       page_size: PAGE_SIZE,
     }
-  }, [params])
-
-  const subRegionOptions = query.muscle ? SUB_REGIONS[query.muscle] || [] : []
+  }, [params, scope])
 
   useEffect(() => {
     rememberExercisesReturn(params.toString(), tableWrapRef.current?.scrollTop || 0)
@@ -204,14 +226,14 @@ export function ExercisesPage() {
       ) : null}
       <div className="head">
         <div>
-          <div className="eyebrow">Exercise Assets</div>
-          <h1>标准动作 SKU</h1>
+          <div className="eyebrow">Exercise Library</div>
+          <h1>动作库</h1>
           <div className="sub num">
-            {loading && !data ? '加载中…' : `${total.toLocaleString()} 条结果`}
+            {loading && !data ? '加载中…' : `${total.toLocaleString()} 个动作`}
             {query.muscle ? ` · ${query.muscle}` : ''}
-            {query.sub_region ? ` / ${query.sub_region}` : ''}
-            {query.movement_pattern ? ` · ${query.movement_pattern}` : ''}
+            {query.gear ? ` · ${query.gear}` : ''}
             {query.coach_core ? ' · 仅主力' : ''}
+            {query.has_demo === false ? ' · 缺循环示范' : ''}
             {query.needs_review ? ' · 待复核' : ''}
             {total > 0 ? ` · 第 ${page}/${pageCount} 页` : ''}
           </div>
@@ -219,6 +241,19 @@ export function ExercisesPage() {
         <button type="button" className="create-btn" onClick={() => setCreating(true)}>
           ＋ 新建动作
         </button>
+      </div>
+
+      <div className="scope-tabs">
+        {SCOPE_TABS.map((t) => (
+          <button
+            key={t.value}
+            type="button"
+            className={`scope-tab ${scope === t.value ? 'on' : ''}`}
+            onClick={() => patchFilters({ scope: t.value })}
+          >
+            {t.label}
+          </button>
+        ))}
       </div>
 
       <form className="toolbar" onSubmit={onSearch}>
@@ -237,25 +272,7 @@ export function ExercisesPage() {
           value={query.muscle || ''}
           placeholder="全部部位"
           options={MUSCLES.map((m) => ({ value: m, label: m }))}
-          onChange={(value) =>
-            patchFilters({
-              muscle: value || null,
-              sub_region: null,
-            })
-          }
-        />
-        <FilterSelect
-          value={query.sub_region || ''}
-          placeholder={query.muscle ? '全部靶区' : '先选部位'}
-          disabled={!query.muscle}
-          options={subRegionOptions.map((s) => ({ value: s, label: s }))}
-          onChange={(value) => patchFilters({ sub_region: value || null })}
-        />
-        <FilterSelect
-          value={query.movement_pattern || ''}
-          placeholder="动作模式"
-          options={MOVEMENT_PATTERNS.map((p) => ({ value: p, label: p }))}
-          onChange={(value) => patchFilters({ movement_pattern: value || null })}
+          onChange={(value) => patchFilters({ muscle: value || null })}
         />
         <FilterSelect
           value={query.gear || ''}
@@ -282,6 +299,13 @@ export function ExercisesPage() {
         </button>
         <button
           type="button"
+          className={`chip ${query.has_demo === false ? 'on' : ''}`}
+          onClick={() => patchFilters({ has_demo: query.has_demo === false ? null : 'false' })}
+        >
+          缺循环示范
+        </button>
+        <button
+          type="button"
           className={`chip ${query.needs_review ? 'on' : ''}`}
           onClick={() => patchFilters({ needs_review: query.needs_review ? null : 'true' })}
         >
@@ -299,10 +323,9 @@ export function ExercisesPage() {
                 <thead>
                   <tr>
                     <th>动作</th>
+                    <th>部位 / 协同 / 器械</th>
+                    <th>视频与示范</th>
                     <th>别名</th>
-                    <th>分类</th>
-                    <th>风险</th>
-                    <th>5 槽位</th>
                     <th>状态</th>
                     <th>更新</th>
                     <th>操作</th>
@@ -311,6 +334,8 @@ export function ExercisesPage() {
                 <tbody>
                   {data.items.map((item) => {
                     const st = statusLabel(item)
+                    const mb = mediaBadge(item)
+                    const roleText = slotRoleLabels(item.slot_roles)
                     return (
                       <tr key={item.id} onClick={() => openDetail(item.id)}>
                         <td>
@@ -332,37 +357,25 @@ export function ExercisesPage() {
                           </div>
                         </td>
                         <td>
+                          <div className="class-tags">
+                            {item.muscle ? <span className="tag accent">{item.muscle}</span> : null}
+                            {item.secondary_muscles?.length ? (
+                              <span className="tag">协 {item.secondary_muscles.join('·')}</span>
+                            ) : null}
+                            {item.gear ? <span className="tag">{item.gear}</span> : null}
+                            {roleText ? <span className="tag">{roleText}</span> : null}
+                          </div>
+                        </td>
+                        <td>
+                          <span className={`media-pill ${mb.ready ? 'ready' : ''}`}>{mb.text}</span>
+                        </td>
+                        <td>
                           {(item.aliases || []).slice(0, 3).map((alias) => (
                             <span className="tag" key={alias}>
                               {alias}
                             </span>
                           ))}
                           {!item.aliases?.length ? '—' : null}
-                        </td>
-                        <td>
-                          <div className="class-tags">
-                            {item.muscle ? <span className="tag accent">{item.muscle}</span> : null}
-                            {item.sub_region ? <span className="tag">{item.sub_region}</span> : null}
-                            {item.movement_pattern ? (
-                              <span className="tag">{item.movement_pattern}</span>
-                            ) : null}
-                            {item.gear ? <span className="tag">{item.gear}</span> : null}
-                            {!item.muscle && !item.sub_region && !item.movement_pattern ? '—' : null}
-                          </div>
-                        </td>
-                        <td>
-                          {item.risk ? (
-                            <span className={`risk ${item.risk.level}`}>{item.risk.label}</span>
-                          ) : (
-                            '—'
-                          )}
-                        </td>
-                        <td>
-                          <span className="slots">
-                            {ROLE_KEYS.map((role) => (
-                              <i key={role} className={item.slots[role] ? 'on' : ''} />
-                            ))}
-                          </span>
                         </td>
                         <td>
                           <span className={`status ${st.wait ? 'wait' : ''}`}>{st.text}</span>

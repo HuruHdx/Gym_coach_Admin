@@ -14,11 +14,10 @@ import {
 import './MediaPoolPage.css'
 
 const ROLE_OPTIONS = [
-  { value: 'start', label: '起始' },
-  { value: 'end', label: '结束' },
-  { value: 'demo', label: '动图' },
-  { value: 'highlight_video', label: '高光' },
-  { value: 'tip', label: '纠错' },
+  { value: 'demo', label: '循环示范' },
+  { value: 'highlight_video', label: '教学视频' },
+  { value: 'start', label: '起始图' },
+  { value: 'end', label: '结束图' },
 ]
 
 const ROLE_LABEL: Record<string, string> = Object.fromEntries(

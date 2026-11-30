@@ -1,10 +1,11 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { createExercise } from '../lib/api'
 import {
+  BODY_MUSCLES,
   GEARS,
   MODALITIES,
-  MOVEMENT_PATTERNS,
   MUSCLES,
+  PLAN_SLOT_ROLES,
   SUB_REGIONS,
   parseSubRegions,
   toggleSubRegion,
@@ -27,9 +28,10 @@ export function CreateExerciseModal({
   const [nameZh, setNameZh] = useState(initialNameZh)
   const [nameEn, setNameEn] = useState('')
   const [muscle, setMuscle] = useState<string>('胸')
+  const [secondaryMuscles, setSecondaryMuscles] = useState<string[]>([])
   const [subRegion, setSubRegion] = useState('')
-  const [pattern, setPattern] = useState('')
-  const [gear, setGear] = useState<string>('自由重量')
+  const [slotRoles, setSlotRoles] = useState<string[]>(['assist'])
+  const [gear, setGear] = useState<string>('哑铃')
   const [modality, setModality] = useState<string>('抗阻')
   const [coachCore, setCoachCore] = useState(false)
   const [aliases, setAliases] = useState(initialAliases)
@@ -52,8 +54,9 @@ export function CreateExerciseModal({
         name_zh: name,
         name_en: nameEn.trim() || undefined,
         muscle,
+        secondary_muscles: secondaryMuscles.filter((m) => m !== muscle),
         sub_region: subRegion || null,
-        movement_pattern: pattern || null,
+        slot_roles: slotRoles,
         gear,
         modality,
         coach_core: coachCore,
@@ -74,8 +77,8 @@ export function CreateExerciseModal({
     <div className="create-modal" role="dialog" aria-modal="true">
       <form className="create-card" onSubmit={onSubmit}>
         <div className="create-head">
-          <strong>新建动作 SKU</strong>
-          <span>创建后进入精修台补教案与素材</span>
+          <strong>新建动作</strong>
+          <span>创建后进入编辑页补要领与示范视频</span>
         </div>
 
         <div className="create-grid">
@@ -97,11 +100,13 @@ export function CreateExerciseModal({
             />
           </label>
           <label>
-            部位
+            主练部位
             <select
               value={muscle}
               onChange={(e) => {
-                setMuscle(e.target.value)
+                const nextMuscle = e.target.value
+                setMuscle(nextMuscle)
+                setSecondaryMuscles((prev) => prev.filter((m) => m !== nextMuscle))
                 setSubRegion('')
               }}
             >
@@ -112,8 +117,40 @@ export function CreateExerciseModal({
               ))}
             </select>
           </label>
+          <label>
+            器械
+            <select value={gear} onChange={(e) => setGear(e.target.value)}>
+              {GEARS.map((g) => (
+                <option key={g} value={g}>
+                  {g}
+                </option>
+              ))}
+            </select>
+          </label>
           <label className="create-span-2">
-            靶区（可多选）
+            协同部位（可选，同步 H5 人体小人 & AI 排课）
+            <div className="create-chips">
+              {BODY_MUSCLES.filter((m) => m !== muscle).map((m) => {
+                const on = secondaryMuscles.includes(m)
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`create-chip ${on ? 'on' : ''}`}
+                    onClick={() =>
+                      setSecondaryMuscles((prev) =>
+                        on ? prev.filter((x) => x !== m) : [...prev, m],
+                      )
+                    }
+                  >
+                    {m}
+                  </button>
+                )
+              })}
+            </div>
+          </label>
+          <label className="create-span-2">
+            靶区细分（可多选）
             <div className="create-chips">
               {subOptions.map((s) => {
                 const on = parseSubRegions(subRegion).includes(s)
@@ -129,33 +166,31 @@ export function CreateExerciseModal({
                 )
               })}
             </div>
-            <span className="create-hint">
-              {subRegion ? `已选：${subRegion}` : '不确定可选「××整体」；中后束可一起勾'}
-            </span>
+          </label>
+          <label className="create-span-2">
+            动作定位
+            <div className="create-chips">
+              {PLAN_SLOT_ROLES.map((r) => {
+                const on = slotRoles.includes(r.value)
+                return (
+                  <button
+                    key={r.value}
+                    type="button"
+                    className={`create-chip ${on ? 'on' : ''}`}
+                    onClick={() =>
+                      setSlotRoles((prev) =>
+                        on ? prev.filter((x) => x !== r.value) : [...prev, r.value],
+                      )
+                    }
+                  >
+                    {r.label}
+                  </button>
+                )
+              })}
+            </div>
           </label>
           <label>
-            动作模式
-            <select value={pattern} onChange={(e) => setPattern(e.target.value)}>
-              <option value="">未指定</option>
-              {MOVEMENT_PATTERNS.map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            器械
-            <select value={gear} onChange={(e) => setGear(e.target.value)}>
-              {GEARS.map((g) => (
-                <option key={g} value={g}>
-                  {g}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            模态
+            训练模态
             <select value={modality} onChange={(e) => setModality(e.target.value)}>
               {MODALITIES.map((m) => (
                 <option key={m} value={m}>
@@ -165,13 +200,13 @@ export function CreateExerciseModal({
             </select>
           </label>
           <label>
-            是否主力
+            精选主力
             <select
               value={coachCore ? '1' : '0'}
               onChange={(e) => setCoachCore(e.target.value === '1')}
             >
-              <option value="0">否 · 普通入库</option>
-              <option value="1">是 · 主力</option>
+              <option value="0">否 · 普通动作</option>
+              <option value="1">是 · H5/AI 优先</option>
             </select>
           </label>
         </div>

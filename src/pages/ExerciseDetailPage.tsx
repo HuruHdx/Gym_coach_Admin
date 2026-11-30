@@ -3,7 +3,6 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ImageCropModal } from '../components/ImageCropModal'
 import {
   clearExerciseSlot,
-  deriveFemaleExercise,
   fetchAiDraft,
   fetchExerciseDetail,
   mediaSrc,
@@ -14,6 +13,7 @@ import {
   type ExerciseDetail,
 } from '../lib/api'
 import {
+  BODY_MUSCLES,
   GEARS,
   JOINT_KEYS,
   JOINT_LABELS,
@@ -33,6 +33,7 @@ import './ExerciseDetailPage.css'
 type FormState = {
   name_zh: string
   muscle: string
+  secondary_muscles: string[]
   sub_region: string
   movement_pattern: string
   gear: string
@@ -52,11 +53,12 @@ function toForm(data: ExerciseDetail): FormState {
   for (const key of JOINT_KEYS) joints[key] = data.joint_stress?.[key] || 'low'
   return {
     name_zh: data.name_zh || '',
-    muscle: data.muscle || '',
+    muscle: data.muscle || '全身',
+    secondary_muscles: [...(data.secondary_muscles || [])].filter((m) => m !== data.muscle),
     sub_region: data.sub_region || '',
     movement_pattern: data.movement_pattern || '',
-    gear: data.gear || '',
-    modality: data.modality || '',
+    gear: data.gear || '固定器械',
+    modality: data.modality || '抗阻',
     coach_core: !!data.coach_core,
     needs_review: !!data.needs_review,
     slot_roles: [...(data.slot_roles || [])],
@@ -87,11 +89,9 @@ export function ExerciseDetailPage() {
   const [saving, setSaving] = useState(false)
   const [mediaBusy, setMediaBusy] = useState(false)
   const [aiBusy, setAiBusy] = useState(false)
-  const [activeRole, setActiveRole] = useState('start')
+  const [activeRole, setActiveRole] = useState('demo')
   const [autoFlip, setAutoFlip] = useState(false)
-  const [publishOnUpload, setPublishOnUpload] = useState(true)
   const [cropFile, setCropFile] = useState<File | null>(null)
-  const [deriveBusy, setDeriveBusy] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -102,8 +102,11 @@ export function ExerciseDetailPage() {
         if (!alive) return
         setData(res)
         setForm(toForm(res))
-        const first = res.slots.find((s) => s.url)?.role || 'start'
-        setActiveRole(first)
+        const preferred =
+          res.slots.find((s) => (s.role === 'demo' || s.role === 'highlight_video') && s.url)?.role ||
+          res.slots.find((s) => s.role !== 'tip' && s.url)?.role ||
+          'demo'
+        setActiveRole(preferred)
       })
       .catch((err: unknown) => {
         if (alive) setError(err instanceof Error ? err.message : '加载失败')
@@ -125,7 +128,6 @@ export function ExerciseDetailPage() {
     () => mediaSrc(data?.slots.find((s) => s.role === 'end')?.url),
     [data],
   )
-  const filled = data?.slots.filter((s) => s.url).length ?? 0
   const previewUrl = mediaSrc(activeSlot?.url)
   const subOptions = form?.muscle ? SUB_REGIONS[form.muscle] || [] : []
 
@@ -150,10 +152,10 @@ export function ExerciseDetailPage() {
     setError('')
     setNotice('')
     try {
-      // 「发布」= 内容入库且视为已人工核对，自动清掉待复核
       const next = await updateExercise(data.id, {
         name_zh: form.name_zh.trim(),
         muscle: form.muscle,
+        secondary_muscles: form.secondary_muscles.filter((m) => m !== form.muscle),
         sub_region: form.sub_region || null,
         movement_pattern: form.movement_pattern || null,
         gear: form.gear,
@@ -167,7 +169,7 @@ export function ExerciseDetailPage() {
         aliases: lines(form.aliases),
         joint_stress: form.joint_stress,
       })
-      applyDetail(next, '已发布到动作库，并取消待复核')
+      applyDetail(next, '已保存并同步到 H5 与 AI 排课库')
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '保存失败')
     } finally {
@@ -181,7 +183,7 @@ export function ExerciseDetailPage() {
     setError('')
     try {
       const draft = await fetchAiDraft(data.id)
-      const filled: string[] = ['教案', '提示', '错误', '关节风险']
+      const filled: string[] = ['步骤', '发力提示', '常见错误', '关节风险']
       const next = {
         ...form,
         aliases: draft.aliases.join('\n') || form.aliases,
@@ -190,7 +192,6 @@ export function ExerciseDetailPage() {
         mistakes: draft.common_mistakes_zh.join('\n'),
         joint_stress: { ...form.joint_stress, ...draft.joint_stress },
       }
-      // 空字段才用 AI 补分类，避免覆盖人工已选
       if (!form.muscle && draft.muscle) {
         next.muscle = draft.muscle
         filled.push('部位')
@@ -214,9 +215,9 @@ export function ExerciseDetailPage() {
       if (draft.needs_review) next.needs_review = true
       setForm(next)
       const note = draft.confidence_note ? ` · ${draft.confidence_note}` : ''
-      setNotice(`AI 已补：${filled.join('、')}。请核对后再点「发布修改」${note}`)
+      setNotice(`AI 已预填：${filled.join('、')}。核对后点右上角「保存」即可${note}`)
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'AI 草稿失败')
+      setError(err instanceof Error ? err.message : 'AI 补全失败')
     } finally {
       setAiBusy(false)
     }
@@ -236,8 +237,8 @@ export function ExerciseDetailPage() {
     setError('')
     setNotice('')
     try {
-      const next = await uploadExerciseMedia(data.id, activeRole, file, publishOnUpload)
-      applyDetail(next, publishOnUpload ? '素材已上传并发布' : '素材已上传为草稿')
+      const next = await uploadExerciseMedia(data.id, activeRole, file, true)
+      applyDetail(next, `「${ROLE_LABELS[activeRole] || activeRole}」已上传并生效`)
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '上传失败')
     } finally {
@@ -253,9 +254,6 @@ export function ExerciseDetailPage() {
       setCropFile(file)
       if (fileRef.current) fileRef.current.value = ''
       return
-    }
-    if (file.type.includes('gif') || file.name.toLowerCase().endsWith('.gif')) {
-      setNotice('动图将原样上传（动画裁剪易损坏）。列表缩略图可用；建议静图槽位用裁剪后的 JPG。')
     }
     await uploadPicked(file)
   }
@@ -290,7 +288,7 @@ export function ExerciseDetailPage() {
     setError('')
     try {
       const next = await rollbackMedia(target)
-      applyDetail(next, '已回滚素材')
+      applyDetail(next, '已恢复上一版素材')
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '回滚失败')
     } finally {
@@ -301,23 +299,12 @@ export function ExerciseDetailPage() {
   async function onClearSlot() {
     if (!data || !activeSlot?.url) return
     const label = ROLE_LABELS[activeRole] || activeRole
-    if (
-      !window.confirm(
-        activeRole === 'demo'
-          ? `删除「动图」？会立刻从 H5 拿掉循环示范，并清掉工坊带出的封面。动作名仍在库里能搜到——要从 H5 消失请另点「从 H5 下架」。`
-          : `删除「${label}」素材？立刻生效（可回滚）。这只删图/视频，动作名仍可被 H5 搜到。`,
-      )
-    )
-      return
+    if (!window.confirm(`清空「${label}」素材？会立刻从 H5 移除，动作本身仍保留。`)) return
     setMediaBusy(true)
     setError('')
     try {
       const next = await clearExerciseSlot(data.id, activeRole)
-      const extra =
-        activeRole === 'demo'
-          ? '（同源封面一并清了）。动作名还在库里，H5 仍能搜到——要从列表消失请点「从 H5 下架」。'
-          : '。动作本身还在，H5 仍能搜到名字；要从列表消失请点「从 H5 下架」。'
-      applyDetail(next, `已删除「${label}」素材${extra}`)
+      applyDetail(next, `已清空「${label}」素材`)
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '清空失败')
     } finally {
@@ -325,35 +312,11 @@ export function ExerciseDetailPage() {
     }
   }
 
-  async function onDeriveFemale() {
-    if (!data) return
-    if (data.variant_of) {
-      setNotice('当前已是女版，请到男版去派生')
-      return
-    }
-    if (data.female_variant) {
-      navigate(`/exercises/${encodeURIComponent(data.female_variant)}`)
-      return
-    }
-    if (!window.confirm(`从「${data.name_zh}」派生女版？复制分类 / 要领，示范需另传。`)) return
-    setDeriveBusy(true)
-    setError('')
-    try {
-      const res = await deriveFemaleExercise(data.id, true)
-      setNotice(res.created ? `已派生 ${res.exercise.name_zh}` : `已关联 ${res.exercise.name_zh}`)
-      navigate(`/exercises/${encodeURIComponent(res.exercise.id)}`)
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : '派生失败')
-    } finally {
-      setDeriveBusy(false)
-    }
-  }
-
   async function onToggleH5Visibility() {
     if (!data || !form) return
     const hide = data.is_valid_exercise !== false
     const msg = hide
-      ? '确认从 H5 下架？用户搜不到、详情也打不开。后台仍可再上架。'
+      ? '确认从 H5 下架？用户搜不到、AI 也不再排这个动作，后台仍可恢复。'
       : '确认重新上架到 H5？'
     if (!window.confirm(msg)) return
     setSaving(true)
@@ -389,6 +352,13 @@ export function ExerciseDetailPage() {
   if (!data || !form) return null
 
   const listReturn = peekExercisesReturn()
+  const primarySlots = (['demo', 'highlight_video'] as const)
+    .map((role) => data.slots.find((s) => s.role === role))
+    .filter((s): s is NonNullable<typeof s> => Boolean(s))
+  const frameSlots = (['start', 'end'] as const)
+    .map((role) => data.slots.find((s) => s.role === role))
+    .filter((s): s is NonNullable<typeof s> => Boolean(s))
+  const videoReadyCount = primarySlots.filter((s) => s.url).length
 
   return (
     <div className="ex-detail">
@@ -414,11 +384,11 @@ export function ExerciseDetailPage() {
               strokeLinejoin="round"
             />
           </svg>
-          返回列表
+          返回动作库
         </button>
         <div className="crumbs">
           <Link className="crumb" to={listReturn}>
-            动作 SKU
+            动作库
           </Link>
           <span className="crumb-sep">/</span>
           <span className="crumb current">#{data.id}</span>
@@ -432,52 +402,26 @@ export function ExerciseDetailPage() {
           <div className="sub">
             {data.name_en}
             {data.fdb_id ? ` · ${data.fdb_id}` : ''}
-            {form.coach_core ? ' · 主力' : ''}
+            {form.coach_core ? ' · 精选主力' : ''}
             {data.is_valid_exercise === false ? ' · 已从 H5 下架' : ''}
-            {data.variant_of ? ' · 女版' : ''}
           </div>
-          {data.variant_of || data.female_variant ? (
-            <div className="variant-links">
-              {data.variant_of ? (
-                <Link className="variant-link" to={`/exercises/${encodeURIComponent(data.variant_of)}`}>
-                  男版 · {data.variant_of_name || data.variant_of}
-                </Link>
-              ) : null}
-              {data.female_variant ? (
-                <Link className="variant-link" to={`/exercises/${encodeURIComponent(data.female_variant)}`}>
-                  女版 · {data.female_variant_name || data.female_variant}
-                </Link>
-              ) : null}
-            </div>
-          ) : null}
         </div>
         <div className="head-actions">
-          {!data.variant_of ? (
-            <button
-              type="button"
-              className="secondary"
-              disabled={deriveBusy}
-              onClick={() => void onDeriveFemale()}
-              title={data.female_variant ? '打开已关联女版' : '派生女版 SKU（复制分类/要领，示范另传）'}
-            >
-              {deriveBusy ? '派生中…' : data.female_variant ? '打开女版' : '派生女版'}
-            </button>
-          ) : null}
           <button
             type="button"
             className="secondary ai-draft"
             disabled={aiBusy}
             onClick={onAiDraft}
-            title="补教案、提示、错误，以及空着的部位/靶区/模式等"
+            title="AI 预填步骤、提示、错误和空着的分类"
           >
-            {aiBusy ? '生成中…' : 'AI 补全'}
+            {aiBusy ? '生成中…' : 'AI 预填'}
           </button>
           <button
             type="button"
             className="secondary danger"
             disabled={saving}
             onClick={() => void onToggleH5Visibility()}
-            title={data.is_valid_exercise === false ? '重新上架到 H5' : '从 H5 动作库下架（仍留后台）'}
+            title={data.is_valid_exercise === false ? '重新上架到 H5' : '从 H5 下架（仍留后台）'}
           >
             {data.is_valid_exercise === false ? '重新上架 H5' : '从 H5 下架'}
           </button>
@@ -486,9 +430,9 @@ export function ExerciseDetailPage() {
             className="primary"
             disabled={saving}
             onClick={onSave}
-            title="保存右侧名称/教案/提示等到动作库；不会重新切片，也不会恢复已删素材"
+            title="保存右侧所有分类与文案并实时同步到 H5 与 AI 排课"
           >
-            {saving ? '保存中…' : '保存字段'}
+            {saving ? '保存中…' : '保存并同步'}
           </button>
         </div>
       </div>
@@ -499,14 +443,13 @@ export function ExerciseDetailPage() {
       <div className="detail-grid">
         <section className="panel">
           <div className="panel-head">
-            <strong>多模态素材</strong>
-            <span className={`status ${filled < 2 ? 'wait' : ''}`}>
-              {filled} / 5
-              {activeSlot?.status === 'draft' ? ' · 草稿' : ''}
+            <strong>示范素材（与工坊同构）</strong>
+            <span className={`status ${videoReadyCount === 0 ? 'wait' : ''}`}>
+              主视频 {videoReadyCount} / 2
             </span>
           </div>
           <div className="panel-note">
-            删素材：点槽位 →「删除此素材」（立刻生效，不必再点保存）。删的是图/视频，不是动作名——H5 还能搜到请用右上角「从 H5 下架」。
+            H5 动作页优先播「循环示范（静音循环 MP4/GIF）」，正文折叠播「教学视频（有声讲解）」。上传即刻生效；女性/专项计划的专属示范请直接在内容工坊挂计划，不覆盖总库。
           </div>
           <div className="media-preview">
             {previewUrl ? (
@@ -519,8 +462,8 @@ export function ExerciseDetailPage() {
               '暂无预览'
             )}
           </div>
-          <div className="slot-strip">
-            {data.slots.map((slot) => (
+          <div className="slot-strip slot-strip-2">
+            {primarySlots.map((slot) => (
               <button
                 key={slot.role}
                 type="button"
@@ -531,25 +474,44 @@ export function ExerciseDetailPage() {
                 }}
               >
                 <b>{ROLE_LABELS[slot.role] || slot.role}</b>
-                <span>{slot.url ? slot.status : '待补充'}</span>
+                <span>
+                  {slot.url
+                    ? slot.status === 'draft'
+                      ? '有草稿待发'
+                      : '已就绪'
+                    : slot.role === 'demo'
+                      ? '待上传 MP4/GIF'
+                      : '可选有声视频'}
+                </span>
               </button>
             ))}
           </div>
+          <details className="legacy-frames">
+            <summary>
+              静态起止图兜底（无循环示范时 H5 轮播 · {frameSlots.filter((s) => s.url).length}/2）
+            </summary>
+            <div className="slot-strip slot-strip-2">
+              {frameSlots.map((slot) => (
+                <button
+                  key={slot.role}
+                  type="button"
+                  className={`slot-card ${slot.url ? 'on' : ''} ${activeRole === slot.role ? 'active' : ''}`}
+                  onClick={() => {
+                    setActiveRole(slot.role)
+                    setAutoFlip(false)
+                  }}
+                >
+                  <b>{ROLE_LABELS[slot.role] || slot.role}</b>
+                  <span>{slot.url ? '已就绪' : '空'}</span>
+                </button>
+              ))}
+            </div>
+          </details>
           <div className="media-actions">
             <span className="slot-hint">
               当前槽位：<b>{ROLE_LABELS[activeRole] || activeRole}</b>
-              {activeSlot?.url
-                ? ' · 再上传会直接替换（旧版可回滚）'
-                : ' · 空槽，先点槽位再上传'}
+              {activeSlot?.url ? ' · 上传新文件会直接替换（可撤回上一版）' : ' · 点击右侧上传'}
             </span>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={publishOnUpload}
-                onChange={(e) => setPublishOnUpload(e.target.checked)}
-              />
-              上传后直接发布
-            </label>
             <button
               type="button"
               className="secondary"
@@ -564,17 +526,17 @@ export function ExerciseDetailPage() {
             </button>
             {activeSlot?.url ? (
               <button type="button" className="secondary danger" disabled={mediaBusy} onClick={onClearSlot}>
-                删除此素材
+                清空此槽
               </button>
             ) : null}
             {activeSlot?.draft?.media_id ? (
               <button type="button" className="secondary" disabled={mediaBusy} onClick={onPublishDraft}>
-                发布草稿
+                发布旧草稿
               </button>
             ) : null}
             {activeSlot?.can_rollback || activeSlot?.draft ? (
               <button type="button" className="secondary" disabled={mediaBusy} onClick={onRollback}>
-                {activeSlot?.draft ? '丢弃草稿' : '回滚上一版'}
+                {activeSlot?.draft ? '丢弃草稿' : '撤回上一版'}
               </button>
             ) : null}
             {startUrl && endUrl ? (
@@ -586,7 +548,7 @@ export function ExerciseDetailPage() {
                   setAutoFlip((v) => !v)
                 }}
               >
-                {autoFlip ? '暂停切帧' : '起止切帧'}
+                {autoFlip ? '暂停切帧' : '预览起止切帧'}
               </button>
             ) : null}
             <input
@@ -594,8 +556,8 @@ export function ExerciseDetailPage() {
               type="file"
               hidden
               accept={
-                activeRole === 'highlight_video'
-                  ? 'image/*,video/*,.gif'
+                activeRole === 'demo' || activeRole === 'highlight_video'
+                  ? 'video/*,image/*,.gif'
                   : 'image/*,.gif'
               }
               onChange={(e) => onPickFile(e.target.files?.[0] || null)}
@@ -605,7 +567,7 @@ export function ExerciseDetailPage() {
 
         <section className="panel">
           <div className="form-section">
-            <div className="form-title">结构化分类</div>
+            <div className="form-title">标准分类与定位</div>
             <div className="form-grid">
               <div className="form-control">
                 <label>中文名</label>
@@ -615,17 +577,79 @@ export function ExerciseDetailPage() {
                 />
               </div>
               <div className="form-control">
-                <label>主力动作</label>
+                <label>精选主力（H5 & AI 优先推荐）</label>
                 <select
                   value={form.coach_core ? '1' : '0'}
                   onChange={(e) => setForm({ ...form, coach_core: e.target.value === '1' })}
                 >
-                  <option value="1">是 · 主力</option>
+                  <option value="1">是 · 精选主力</option>
                   <option value="0">否 · 普通入库</option>
                 </select>
               </div>
+              <div className="form-control">
+                <label>主练部位</label>
+                <select
+                  value={form.muscle}
+                  onChange={(e) => {
+                    const nextMuscle = e.target.value
+                    setForm({
+                      ...form,
+                      muscle: nextMuscle,
+                      secondary_muscles: form.secondary_muscles.filter((m) => m !== nextMuscle),
+                      sub_region: '',
+                    })
+                  }}
+                >
+                  {MUSCLES.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="form-control">
+                <label>器械</label>
+                <select
+                  value={form.gear}
+                  onChange={(e) => setForm({ ...form, gear: e.target.value })}
+                >
+                  {GEARS.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                  {form.gear && !(GEARS as readonly string[]).includes(form.gear) ? (
+                    <option value={form.gear}>{form.gear}（旧值）</option>
+                  ) : null}
+                </select>
+              </div>
               <div className="form-control span-2">
-                <label>计划槽位角色（slot_roles）</label>
+                <label>协同部位（可多选 · 同步 H5 发力小人 & AI 排课）</label>
+                <div className="chip-row">
+                  {BODY_MUSCLES.filter((m) => m !== form.muscle).map((m) => {
+                    const on = form.secondary_muscles.includes(m)
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        className={`chip-toggle ${on ? 'on' : ''}`}
+                        onClick={() =>
+                          setForm({
+                            ...form,
+                            secondary_muscles: on
+                              ? form.secondary_muscles.filter((x) => x !== m)
+                              : [...form.secondary_muscles, m],
+                          })
+                        }
+                      >
+                        {m}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+              <div className="form-control span-2">
+                <label>动作定位</label>
                 <div className="chip-row">
                   {PLAN_SLOT_ROLES.map((role) => {
                     const on = form.slot_roles.includes(role.value)
@@ -648,25 +672,10 @@ export function ExerciseDetailPage() {
                     )
                   })}
                 </div>
-                <span className="field-hint">供框架计划按主项/辅助/孤立/热身检索，不改肌群 roles</span>
-              </div>
-              <div className="form-control">
-                <label>部位</label>
-                <select
-                  value={form.muscle}
-                  onChange={(e) =>
-                    setForm({ ...form, muscle: e.target.value, sub_region: '' })
-                  }
-                >
-                  {MUSCLES.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
+                <span className="field-hint">用于区分主项复合 / 辅助分化 / 单关节孤立 / 热身拉伸</span>
               </div>
               <div className="form-control span-2">
-                <label>靶区（可多选）</label>
+                <label>靶区细分（可多选）</label>
                 <div className="chip-row">
                   {subOptions.map((s) => {
                     const on = parseSubRegions(form.sub_region).includes(s)
@@ -684,38 +693,6 @@ export function ExerciseDetailPage() {
                     )
                   })}
                 </div>
-                <span className="field-hint">
-                  {form.sub_region
-                    ? `已选：${form.sub_region}`
-                    : '拿不准就选「肩部整体 / ××整体」；中后束可一起勾'}
-                </span>
-              </div>
-              <div className="form-control">
-                <label>动作模式</label>
-                <select
-                  value={form.movement_pattern}
-                  onChange={(e) => setForm({ ...form, movement_pattern: e.target.value })}
-                >
-                  <option value="">未指定</option>
-                  {MOVEMENT_PATTERNS.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="form-control">
-                <label>器械</label>
-                <select
-                  value={form.gear}
-                  onChange={(e) => setForm({ ...form, gear: e.target.value })}
-                >
-                  {GEARS.map((g) => (
-                    <option key={g} value={g}>
-                      {g}
-                    </option>
-                  ))}
-                </select>
               </div>
               <div className="form-control">
                 <label>训练模态</label>
@@ -736,16 +713,29 @@ export function ExerciseDetailPage() {
                   value={form.needs_review ? '1' : '0'}
                   onChange={(e) => setForm({ ...form, needs_review: e.target.value === '1' })}
                 >
-                  <option value="0">否</option>
+                  <option value="0">否 · 已核对</option>
                   <option value="1">是 · 待修</option>
                 </select>
-                <span className="field-hint">AI 补全会标成待修；点右上角「发布」会自动取消</span>
               </div>
+              <details className="form-control span-2 adv-taxonomy">
+                <summary>高级：生物力学动作模式（{form.movement_pattern || '未指定'}）</summary>
+                <select
+                  value={form.movement_pattern}
+                  onChange={(e) => setForm({ ...form, movement_pattern: e.target.value })}
+                >
+                  <option value="">未指定</option>
+                  {MOVEMENT_PATTERNS.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+              </details>
             </div>
           </div>
 
           <div className="form-section">
-            <div className="form-title">关节风险</div>
+            <div className="form-title">关节风险（标「高」将在 AI 排课时自动为受伤用户避开）</div>
             <div className="risk-grid edit">
               {JOINT_KEYS.map((joint) => (
                 <label key={joint} className={`risk-chip ${form.joint_stress[joint] || ''}`}>
@@ -771,7 +761,7 @@ export function ExerciseDetailPage() {
           </div>
 
           <div className="form-section">
-            <div className="form-title">4 步教案</div>
+            <div className="form-title">动作步骤（H5 动作详情展示）</div>
             <div className="steps">
               {form.instructions.map((step, idx) => (
                 <div className="step" key={idx}>
@@ -793,14 +783,14 @@ export function ExerciseDetailPage() {
           <div className="form-section">
             <div className="form-grid">
               <div className="form-control">
-                <label>Cues · 发力提示（每行一条）</label>
+                <label>发力提示 · Cues（每行一条）</label>
                 <textarea
                   value={form.cues}
                   onChange={(e) => setForm({ ...form, cues: e.target.value })}
                 />
               </div>
               <div className="form-control">
-                <label>Mistakes · 常见错误（每行一条）</label>
+                <label>常见错误 · Mistakes（每行一条）</label>
                 <textarea
                   value={form.mistakes}
                   onChange={(e) => setForm({ ...form, mistakes: e.target.value })}
@@ -810,7 +800,7 @@ export function ExerciseDetailPage() {
           </div>
 
           <div className="form-section">
-            <div className="form-title">别名（每行一个；改名后旧名会自动保留）</div>
+            <div className="form-title">口语别名（每行一个；改名后旧名会自动保留）</div>
             <textarea
               value={form.aliases}
               onChange={(e) => setForm({ ...form, aliases: e.target.value })}

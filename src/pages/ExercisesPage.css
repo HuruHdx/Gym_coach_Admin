@@ -396,3 +396,45 @@
     background: var(--surface-2);
   }
 }
+
+.ex-list .scope-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: var(--sp-3);
+}
+
+.ex-list .scope-tab {
+  min-height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  padding: 0 14px;
+  color: var(--text-2);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+
+.ex-list .scope-tab.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: var(--fw-strong);
+}
+
+.ex-list .media-pill {
+  display: inline-flex;
+  border-radius: var(--r-sm);
+  padding: 4px 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: var(--fs-label);
+  white-space: nowrap;
+}
+
+.ex-list .media-pill.ready {
+  border-color: var(--accent-soft);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
