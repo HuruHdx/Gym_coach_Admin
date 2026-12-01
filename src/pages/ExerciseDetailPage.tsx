@@ -10,6 +10,7 @@ import {
   rollbackMedia,
   updateExercise,
   uploadExerciseMedia,
+  type AiDraftResult,
   type ExerciseDetail,
 } from '../lib/api'
 import {
@@ -89,6 +90,8 @@ export function ExerciseDetailPage() {
   const [saving, setSaving] = useState(false)
   const [mediaBusy, setMediaBusy] = useState(false)
   const [aiBusy, setAiBusy] = useState(false)
+  const [aiDraftPreview, setAiDraftPreview] = useState<AiDraftResult | null>(null)
+  const [aiPick, setAiPick] = useState<Record<string, boolean>>({})
   const [activeRole, setActiveRole] = useState('demo')
   const [autoFlip, setAutoFlip] = useState(false)
   const [cropFile, setCropFile] = useState<File | null>(null)
@@ -183,43 +186,80 @@ export function ExerciseDetailPage() {
     setError('')
     try {
       const draft = await fetchAiDraft(data.id)
-      const filled: string[] = ['步骤', '发力提示', '常见错误', '关节风险']
-      const next = {
-        ...form,
-        aliases: draft.aliases.join('\n') || form.aliases,
-        instructions: [...draft.instructions_zh, '', '', '', ''].slice(0, 4),
-        cues: draft.cues_zh.join('\n'),
-        mistakes: draft.common_mistakes_zh.join('\n'),
-        joint_stress: { ...form.joint_stress, ...draft.joint_stress },
-      }
-      if (!form.muscle && draft.muscle) {
-        next.muscle = draft.muscle
-        filled.push('部位')
-      }
-      if (!form.sub_region && draft.sub_region) {
-        next.sub_region = draft.sub_region
-        filled.push('靶区')
-      }
-      if (!form.movement_pattern && draft.movement_pattern) {
-        next.movement_pattern = draft.movement_pattern
-        filled.push('动作模式')
-      }
-      if (!form.gear && draft.gear) {
-        next.gear = draft.gear
-        filled.push('器械')
-      }
-      if (!form.modality && draft.modality) {
-        next.modality = draft.modality
-        filled.push('模态')
-      }
-      if (draft.needs_review) next.needs_review = true
-      setForm(next)
-      const note = draft.confidence_note ? ` · ${draft.confidence_note}` : ''
-      setNotice(`AI 已预填：${filled.join('、')}。核对后点右上角「保存」即可${note}`)
+      const hasInstr = form.instructions.some((s) => s.trim())
+      const hasCues = Boolean(form.cues.trim())
+      const hasMistakes = Boolean(form.mistakes.trim())
+      const hasAliases = Boolean(form.aliases.trim())
+      setAiPick({
+        muscle: Boolean(draft.muscle && draft.muscle !== form.muscle),
+        sub_region: Boolean(draft.sub_region && draft.sub_region !== form.sub_region),
+        movement_pattern: Boolean(draft.movement_pattern && draft.movement_pattern !== form.movement_pattern),
+        gear: Boolean(draft.gear && draft.gear !== form.gear),
+        modality: Boolean(draft.modality && draft.modality !== form.modality),
+        instructions: !hasInstr && Boolean(draft.instructions_zh?.length),
+        cues: !hasCues && Boolean(draft.cues_zh?.length),
+        mistakes: !hasMistakes && Boolean(draft.common_mistakes_zh?.length),
+        aliases: !hasAliases && Boolean(draft.aliases?.length),
+        joint_stress: Object.values(form.joint_stress).every((v) => !v || v === 'low'),
+      })
+      setAiDraftPreview(draft)
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'AI 补全失败')
+      setError(err instanceof Error ? err.message : 'AI 诊断失败')
     } finally {
       setAiBusy(false)
+    }
+  }
+
+  function applyAiDraft() {
+    if (!form || !aiDraftPreview) return
+    const d = aiDraftPreview
+    const next = { ...form }
+    const applied: string[] = []
+    if (aiPick.muscle && d.muscle) {
+      next.muscle = d.muscle
+      applied.push('主部位')
+    }
+    if (aiPick.sub_region && d.sub_region) {
+      next.sub_region = d.sub_region
+      applied.push('细分部位')
+    }
+    if (aiPick.movement_pattern && d.movement_pattern) {
+      next.movement_pattern = d.movement_pattern
+      applied.push('动作模式')
+    }
+    if (aiPick.gear && d.gear) {
+      next.gear = d.gear
+      applied.push('器械')
+    }
+    if (aiPick.modality && d.modality) {
+      next.modality = d.modality
+      applied.push('类型')
+    }
+    if (aiPick.instructions && d.instructions_zh?.length) {
+      next.instructions = [...d.instructions_zh, '', '', '', ''].slice(0, 4)
+      applied.push('动作步骤')
+    }
+    if (aiPick.cues && d.cues_zh?.length) {
+      next.cues = d.cues_zh.join('\n')
+      applied.push('发力提示')
+    }
+    if (aiPick.mistakes && d.common_mistakes_zh?.length) {
+      next.mistakes = d.common_mistakes_zh.join('\n')
+      applied.push('常见错误')
+    }
+    if (aiPick.aliases && d.aliases?.length) {
+      next.aliases = d.aliases.join('\n')
+      applied.push('别名')
+    }
+    if (aiPick.joint_stress && d.joint_stress) {
+      next.joint_stress = { ...form.joint_stress, ...d.joint_stress }
+      applied.push('关节风险')
+    }
+    if (d.needs_review) next.needs_review = true
+    setForm(next)
+    setAiDraftPreview(null)
+    if (applied.length) {
+      setNotice(`已应用：${applied.join('、')}。核对后点右上角「保存并同步」即可`)
     }
   }
 
@@ -412,9 +452,9 @@ export function ExerciseDetailPage() {
             className="secondary ai-draft"
             disabled={aiBusy}
             onClick={onAiDraft}
-            title="AI 预填步骤、提示、错误和空着的分类"
+            title="AI 对比诊断分类并按需补充空白文案（不直接覆盖现有视频要点）"
           >
-            {aiBusy ? '生成中…' : 'AI 预填'}
+            {aiBusy ? '诊断中…' : 'AI 诊断与补充'}
           </button>
           <button
             type="button"
@@ -809,6 +849,129 @@ export function ExerciseDetailPage() {
           </div>
         </section>
       </div>
+
+      {aiDraftPreview ? (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 80,
+            background: 'rgba(0,0,0,0.65)',
+            display: 'grid',
+            placeItems: 'center',
+            padding: 16,
+          }}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: 620,
+              maxHeight: '85vh',
+              overflowY: 'auto',
+              background: 'var(--surface, #161a18)',
+              border: '1px solid var(--line, #2a302c)',
+              borderRadius: 14,
+              padding: 20,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: 17 }}>AI 诊断与补充</h2>
+                <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--text-2)' }}>
+                  分类有差异默认勾选纠偏；文案类默认仅补空白，已有内容（如视频提取）默认保留。
+                </p>
+              </div>
+              <button type="button" className="secondary" onClick={() => setAiDraftPreview(null)}>
+                关闭
+              </button>
+            </div>
+
+            {aiDraftPreview.confidence_note ? (
+              <div className="banner" style={{ marginBottom: 12 }}>
+                {aiDraftPreview.confidence_note}
+              </div>
+            ) : null}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {[
+                { key: 'muscle', label: '主部位', cur: form.muscle || '空', next: aiDraftPreview.muscle },
+                { key: 'sub_region', label: '细分部位', cur: form.sub_region || '空', next: aiDraftPreview.sub_region },
+                { key: 'movement_pattern', label: '动作模式', cur: form.movement_pattern || '空', next: aiDraftPreview.movement_pattern },
+                { key: 'gear', label: '器械', cur: form.gear || '空', next: aiDraftPreview.gear },
+                { key: 'modality', label: '训练类型', cur: form.modality || '空', next: aiDraftPreview.modality },
+                {
+                  key: 'instructions',
+                  label: '动作步骤',
+                  cur: form.instructions.some((s) => s.trim()) ? '已有内容（保留）' : '空',
+                  next: aiDraftPreview.instructions_zh?.join(' / '),
+                },
+                {
+                  key: 'cues',
+                  label: '发力提示',
+                  cur: form.cues.trim() ? '已有内容（保留）' : '空',
+                  next: aiDraftPreview.cues_zh?.join('；'),
+                },
+                {
+                  key: 'mistakes',
+                  label: '常见错误',
+                  cur: form.mistakes.trim() ? '已有内容（保留）' : '空',
+                  next: aiDraftPreview.common_mistakes_zh?.join('；'),
+                },
+                {
+                  key: 'aliases',
+                  label: '口语别名',
+                  cur: form.aliases.trim() ? '已有内容（保留）' : '空',
+                  next: aiDraftPreview.aliases?.join('、'),
+                },
+              ].map((item) => {
+                if (!item.next) return null
+                const checked = Boolean(aiPick[item.key])
+                return (
+                  <label
+                    key={item.key}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 10,
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      border: `1px solid ${checked ? 'var(--accent, #c4fa70)' : 'var(--line, #2a302c)'}`,
+                      background: 'var(--bg, #101411)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => setAiPick((p) => ({ ...p, [item.key]: e.target.checked }))}
+                    />
+                    <div style={{ flex: 1, minWidth: 0, fontSize: 13 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                        <strong>{item.label}</strong>
+                        <span style={{ fontSize: 12, color: 'var(--text-2)' }}>当前：{item.cur}</span>
+                      </div>
+                      <div style={{ marginTop: 4, color: 'var(--accent, #c4fa70)', fontSize: 12.5 }}>
+                        AI 建议：{item.next}
+                      </div>
+                    </div>
+                  </label>
+                )
+              })}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+              <button type="button" className="secondary" onClick={() => setAiDraftPreview(null)}>
+                取消
+              </button>
+              <button type="button" className="primary" onClick={applyAiDraft}>
+                应用所选
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }

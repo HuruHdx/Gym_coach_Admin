@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { CreateExerciseModal } from '../components/CreateExerciseModal'
 import { FilterSelect } from '../components/FilterSelect'
 import {
+  batchSetCoachCore,
   deleteExercise,
   fetchExercises,
   mediaSrc,
@@ -14,6 +15,7 @@ import {
   GEARS,
   MUSCLES,
   PLAN_SLOT_ROLES,
+  SUB_REGIONS,
   formatUpdatedAt,
   parseBoolParam,
 } from '../lib/exerciseUi'
@@ -76,6 +78,8 @@ export function ExercisesPage() {
   const [error, setError] = useState('')
   const [busyId, setBusyId] = useState('')
   const [creating, setCreating] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [batchBusy, setBatchBusy] = useState(false)
   const tableWrapRef = useRef<HTMLDivElement>(null)
   const restoreScrollRef = useRef(takeExercisesScroll())
 
@@ -87,6 +91,7 @@ export function ExercisesPage() {
     return {
       q: params.get('q') || undefined,
       muscle: params.get('muscle') || undefined,
+      sub_region: params.get('sub_region') || undefined,
       gear: params.get('gear') || undefined,
       coach_core: parseBoolParam(params.get('coach_core')),
       needs_review: parseBoolParam(params.get('needs_review')),
@@ -212,6 +217,54 @@ export function ExercisesPage() {
   const from = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1
   const to = Math.min(page * PAGE_SIZE, total)
   const pages = pageWindow(page, pageCount)
+  const subRegionOpts = query.muscle ? SUB_REGIONS[query.muscle] || [] : []
+
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+
+  async function onBatchCore(coachCore: boolean) {
+    if (!selectedIds.length || batchBusy) return
+    setBatchBusy(true)
+    setError('')
+    try {
+      await batchSetCoachCore({ ids: selectedIds, coach_core: coachCore })
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((row) =>
+                selectedIds.includes(row.id) ? { ...row, coach_core: coachCore } : row,
+              ),
+            }
+          : prev,
+      )
+      setSelectedIds([])
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : '批量更新主力失败')
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  async function onResetAllCore() {
+    if (batchBusy) return
+    if (!window.confirm('确认重置全库「主力动作」标记？\n重置后所有动作主力标记将清空，方便重新挑选。')) {
+      return
+    }
+    setBatchBusy(true)
+    setError('')
+    try {
+      await batchSetCoachCore({ reset_all: true })
+      setSelectedIds([])
+      const fresh = await fetchExercises(query)
+      setData(fresh)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : '重置主力失败')
+    } finally {
+      setBatchBusy(false)
+    }
+  }
 
   return (
     <div className="ex-list">
@@ -231,6 +284,7 @@ export function ExercisesPage() {
           <div className="sub num">
             {loading && !data ? '加载中…' : `${total.toLocaleString()} 个动作`}
             {query.muscle ? ` · ${query.muscle}` : ''}
+            {query.sub_region ? ` · ${query.sub_region}` : ''}
             {query.gear ? ` · ${query.gear}` : ''}
             {query.coach_core ? ' · 仅主力' : ''}
             {query.has_demo === false ? ' · 缺循环示范' : ''}
@@ -238,9 +292,20 @@ export function ExercisesPage() {
             {total > 0 ? ` · 第 ${page}/${pageCount} 页` : ''}
           </div>
         </div>
-        <button type="button" className="create-btn" onClick={() => setCreating(true)}>
-          ＋ 新建动作
-        </button>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <button
+            type="button"
+            className="chip"
+            disabled={batchBusy}
+            title="一键清空全库所有自动/历史主力标记，重新挑选"
+            onClick={() => void onResetAllCore()}
+          >
+            重置主力
+          </button>
+          <button type="button" className="create-btn" onClick={() => setCreating(true)}>
+            ＋ 新建动作
+          </button>
+        </div>
       </div>
 
       <div className="scope-tabs">
@@ -272,7 +337,7 @@ export function ExercisesPage() {
           value={query.muscle || ''}
           placeholder="全部部位"
           options={MUSCLES.map((m) => ({ value: m, label: m }))}
-          onChange={(value) => patchFilters({ muscle: value || null })}
+          onChange={(value) => patchFilters({ muscle: value || null, sub_region: null })}
         />
         <FilterSelect
           value={query.gear || ''}
@@ -313,6 +378,44 @@ export function ExercisesPage() {
         </button>
       </form>
 
+      {subRegionOpts.length > 0 ? (
+        <div className="sub-region-strip">
+          <span className="sub-region-label">细分：</span>
+          <button
+            type="button"
+            className={`chip sm ${!query.sub_region ? 'on' : ''}`}
+            onClick={() => patchFilters({ sub_region: null })}
+          >
+            全部{query.muscle}
+          </button>
+          {subRegionOpts.map((sub) => (
+            <button
+              key={sub}
+              type="button"
+              className={`chip sm ${query.sub_region === sub ? 'on' : ''}`}
+              onClick={() => patchFilters({ sub_region: query.sub_region === sub ? null : sub })}
+            >
+              {sub}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {selectedIds.length > 0 ? (
+        <div className="batch-bar">
+          <span>已选 {selectedIds.length} 个动作</span>
+          <button type="button" className="chip on" disabled={batchBusy} onClick={() => void onBatchCore(true)}>
+            设为「主力」
+          </button>
+          <button type="button" className="chip" disabled={batchBusy} onClick={() => void onBatchCore(false)}>
+            取消「主力」
+          </button>
+          <button type="button" className="chip" onClick={() => setSelectedIds([])}>
+            取消选择
+          </button>
+        </div>
+      ) : null}
+
       <section className="panel">
         {error ? <div className="state error">{error}</div> : null}
         {loading && !data ? <div className="state">加载动作列表…</div> : null}
@@ -322,6 +425,7 @@ export function ExercisesPage() {
               <table>
                 <thead>
                   <tr>
+                    <th style={{ width: 32 }} />
                     <th>动作</th>
                     <th>部位 / 协同 / 器械</th>
                     <th>视频与示范</th>
@@ -338,6 +442,14 @@ export function ExercisesPage() {
                     const roleText = slotRoleLabels(item.slot_roles)
                     return (
                       <tr key={item.id} onClick={() => openDetail(item.id)}>
+                        <td onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            aria-label={`选择 ${item.name_zh}`}
+                            checked={selectedIds.includes(item.id)}
+                            onChange={() => toggleSelect(item.id)}
+                          />
+                        </td>
                         <td>
                           <div className="asset">
                             <span className="thumb">
@@ -359,6 +471,7 @@ export function ExercisesPage() {
                         <td>
                           <div className="class-tags">
                             {item.muscle ? <span className="tag accent">{item.muscle}</span> : null}
+                            {item.sub_region ? <span className="tag">{item.sub_region}</span> : null}
                             {item.secondary_muscles?.length ? (
                               <span className="tag">协 {item.secondary_muscles.join('·')}</span>
                             ) : null}

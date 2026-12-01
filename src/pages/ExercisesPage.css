@@ -438,3 +438,37 @@
   background: var(--accent-soft);
   color: var(--accent-text);
 }
+
+.ex-list .sub-region-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+.ex-list .sub-region-label {
+  font-size: var(--fs-label);
+  color: var(--text-2);
+  font-weight: 600;
+}
+.ex-list .chip.sm {
+  min-height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.ex-list .batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  font-size: 13px;
+  font-weight: 600;
+}

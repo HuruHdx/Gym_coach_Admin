@@ -26,6 +26,7 @@ import {
   saveStudioCookies,
   saveStudioDraft,
   skipStudioTranscribe,
+  syncStudioPlan,
   updateExercise,
   uploadStudioFallback,
   uploadStudioTaskCover,
@@ -754,6 +755,12 @@ export function StudioPage() {
   const [highlightPins, setHighlightPins] = useState<Record<string, { highlight?: string; cover?: string }>>({})
   const [demoPickOpen, setDemoPickOpen] = useState(false)
   const [highlightPickOpen, setHighlightPickOpen] = useState(false)
+  const [pickRowId, setPickRowId] = useState<string>('')
+  const [pickSwapOpen, setPickSwapOpen] = useState(false)
+  const [pickSearchQ, setPickSearchQ] = useState('')
+  const [pickSearchHits, setPickSearchHits] = useState<ExerciseListItem[]>([])
+  const [syncModalOpen, setSyncModalOpen] = useState(false)
+  const [syncMode, setSyncMode] = useState<'media_only' | 'overwrite'>('media_only')
   const [showTranscript, setShowTranscript] = useState(false)
   const [planInfoOpen, setPlanInfoOpen] = useState(false)
   const [activeBlockIdx, setActiveBlockIdx] = useState(-1)
@@ -946,6 +953,33 @@ export function StudioPage() {
       window.clearTimeout(timer)
     }
   }, [bindFilter, cueDrawerRowId])
+
+  // 切片入库弹窗：原地搜库换绑
+  useEffect(() => {
+    if ((!demoPickOpen && !highlightPickOpen) || !pickSwapOpen) {
+      setPickSearchHits([])
+      return
+    }
+    const q = pickSearchQ.trim()
+    if (!q) {
+      setPickSearchHits([])
+      return
+    }
+    let alive = true
+    const timer = window.setTimeout(() => {
+      fetchExercises({ q, page: 1, page_size: 8 })
+        .then((res) => {
+          if (alive) setPickSearchHits(res.items)
+        })
+        .catch(() => {
+          if (alive) setPickSearchHits([])
+        })
+    }, 180)
+    return () => {
+      alive = false
+      window.clearTimeout(timer)
+    }
+  }, [demoPickOpen, highlightPickOpen, pickSwapOpen, pickSearchQ])
 
   /* ── 派生数据 ── */
 
@@ -1641,6 +1675,10 @@ export function StudioPage() {
       toast.err('还没有动作清单')
       return
     }
+    const target = rows.find((r) => r.ex.id === activeRowId) || rows[0]
+    setPickRowId(target.ex.id)
+    setPickSwapOpen(false)
+    setPickSearchQ(target.ex.spoken_name || target.ex.exercise_name || '')
     setDemoPickOpen(true)
   }
 
@@ -1761,6 +1799,10 @@ export function StudioPage() {
       return
     }
     if (!ensureHighlightSel()) return
+    const target = rows.find((r) => r.ex.id === activeRowId) || rows[0]
+    setPickRowId(target.ex.id)
+    setPickSwapOpen(false)
+    setPickSearchQ(target.ex.spoken_name || target.ex.exercise_name || '')
     setHighlightPickOpen(true)
   }
 
@@ -1861,6 +1903,97 @@ export function StudioPage() {
         },
         { writeToLibrary: true, skuHasHighlight: mode === 'create' ? false : skuHasHighlight(r.ex.candidates?.[0]) },
       )
+    }
+  }
+
+  async function bindAndAttachExercise(
+    r: Row,
+    kind: 'demo' | 'highlight',
+    hit: StudioMatchCandidate | ExerciseListItem,
+  ) {
+    if (kind === 'demo') {
+      if (!sel || !assertDemoDuration(sel)) return
+    } else {
+      const range = ensureHighlightSel()
+      if (!range || !assertHighlightDuration(range)) return
+    }
+    adoptCandidate(r.ex, hit)
+    const mergedEx: StudioExerciseDraft = {
+      ...r.ex,
+      exercise_id: String(hit.id),
+      exercise_name: hit.name_zh,
+      sku_missing: false,
+    }
+    setActiveRowId(r.ex.id)
+    setPickSwapOpen(false)
+    if (kind === 'demo') {
+      setDemoPickOpen(false)
+      await onAttachDemoNow(
+        {
+          ...mergedEx,
+          snippet: { ...mergedEx.snippet, start: sel!.start, end: sel!.end },
+          attach_demo: true,
+        },
+        { writeToLibrary: true, skuHasDemo: skuHasDemo(hit) },
+      )
+    } else {
+      const range = ensureHighlightSel()!
+      setHighlightPickOpen(false)
+      await onAttachHighlightNow(
+        {
+          ...mergedEx,
+          highlight_snippet: { start: range.start, end: range.end },
+          attach_highlight: true,
+        },
+        { writeToLibrary: true, skuHasHighlight: skuHasHighlight(hit) },
+      )
+    }
+  }
+
+  function mergeBlocksToSingle() {
+    if (draft.blocks.length <= 1) return
+    const allEx = draft.blocks.flatMap((b) => b.exercises || [])
+    const counts: Record<string, number> = {}
+    for (const ex of allEx) {
+      if (ex.role === 'warmup') continue
+      const m = (ex.target_muscle || '').trim()
+      if (m && m !== '全身') counts[m] = (counts[m] || 0) + 1
+    }
+    const dom = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || ''
+    const mainBlock = draft.blocks.find((b) => !['热身', '热身激活', '激活'].includes((b.title || '').trim())) || draft.blocks[0]
+    const nextDraft: StudioDraft = {
+      ...draft,
+      blocks: [
+        {
+          ...mainBlock,
+          title: mainBlock.title || (dom ? `${dom}训练` : '当日训练'),
+          muscles: dom ? [dom] : mainBlock.muscles,
+          exercises: allEx,
+        },
+      ],
+    }
+    setDraft(nextDraft)
+    setActiveBlockIdx(-1)
+    void onSaveDraft(nextDraft, true)
+    toast.ok('已合并为单板块（热身与正式动作均保留）')
+  }
+
+  async function onSyncPublishedPlan() {
+    if (activeId == null) return
+    setBusy(true)
+    try {
+      const res = await loading.wrap('正在同步到已发布计划…', () =>
+        syncStudioPlan(activeId, { draft, mode: syncMode }),
+      )
+      setTask(res.task)
+      setDraft(asDraft(res.task.draft_json))
+      setSyncModalOpen(false)
+      await reloadList()
+      toast.ok(`已同步更新 ${res.updated_rows} 条动作到计划`)
+    } catch (err: unknown) {
+      toast.err(err instanceof Error ? err.message : '同步失败')
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -3983,16 +4116,19 @@ export function StudioPage() {
     const empty = rows.length === 0
     const published = Boolean(task && taskPublished(task))
     const planId = typeof task?.result_ref?.plan_id === 'string' ? String(task.result_ref.plan_id) : ''
+    const unsynced = Boolean(draft.unsynced_changes)
     const primaryLabel = published
       ? planId
-        ? '查看计划'
+        ? '同步更新到计划'
         : '已写入'
       : isExerciseOnly
         ? '写入动作库'
         : '发布'
     const statusText = published
       ? planId
-        ? '已发布，可打开计划页继续改'
+        ? unsynced
+          ? '⚠ 有未同步改动，点「同步更新到计划」生效'
+          : '已发布并已同步到计划'
         : '示范已写入动作库'
       : empty
         ? '还没有动作'
@@ -4001,18 +4137,29 @@ export function StudioPage() {
           : '都绑好了，可以发布'
     return (
       <div className="right-foot">
-        <p className="foot-status">{statusText}</p>
+        <p className={`foot-status${published && unsynced ? ' warn' : ''}`}>{statusText}</p>
         <div className="foot-actions">
           <button type="button" className="btn" disabled={busy || !task} onClick={() => void onSaveDraft()}>
             存草稿
           </button>
+          {published && planId ? (
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => navigate(`/plans/${encodeURIComponent(planId)}`)}
+            >
+              查看计划 ↗
+            </button>
+          ) : null}
           <button
             type="button"
             className="btn primary"
             disabled={busy || empty || (published && !planId)}
             onClick={() => {
               if (published && planId) {
-                navigate(`/plans/${encodeURIComponent(planId)}`)
+                setSyncMode('media_only')
+                setSyncModalOpen(true)
                 return
               }
               void onConfirm(true)
@@ -4140,7 +4287,21 @@ export function StudioPage() {
                 ) : null}
               </div>
             ) : null}
-            <ul className="alist">{visibleRows.map((r) => renderListRow(r))}</ul>
+            {(() => {
+            const warmupRows = visibleRows.filter((r) => r.ex.role === 'warmup')
+            const formalRows = visibleRows.filter((r) => r.ex.role !== 'warmup')
+            if (warmupRows.length > 0 && formalRows.length > 0) {
+              return (
+                <>
+                  <div className="phase-subhead">热身激活 · {warmupRows.length}</div>
+                  <ul className="alist">{warmupRows.map((r) => renderListRow(r))}</ul>
+                  <div className="phase-subhead">正式训练 · {formalRows.length}</div>
+                  <ul className="alist">{formalRows.map((r) => renderListRow(r))}</ul>
+                </>
+              )
+            }
+            return <ul className="alist">{visibleRows.map((r) => renderListRow(r))}</ul>
+          })()}
             <button type="button" className="btn sm" onClick={addManualRow}>
               ＋ 手动加一行
             </button>
@@ -4164,6 +4325,15 @@ export function StudioPage() {
                   {i + 1}.{b.title}
                 </button>
               ))}
+              <button
+                type="button"
+                className="btn sm"
+                style={{ marginLeft: 'auto' }}
+                title="把误拆的多板块合并回同一场训练，保留热身与正式动作"
+                onClick={mergeBlocksToSingle}
+              >
+                合并为单板块
+              </button>
             </div>
           ) : null}
           <div className="section-title">
@@ -4209,7 +4379,21 @@ export function StudioPage() {
               ) : null}
             </div>
           ) : null}
-          <ul className="alist">{visibleRows.map((r) => renderListRow(r))}</ul>
+          {(() => {
+            const warmupRows = visibleRows.filter((r) => r.ex.role === 'warmup')
+            const formalRows = visibleRows.filter((r) => r.ex.role !== 'warmup')
+            if (warmupRows.length > 0 && formalRows.length > 0) {
+              return (
+                <>
+                  <div className="phase-subhead">热身激活 · {warmupRows.length}</div>
+                  <ul className="alist">{warmupRows.map((r) => renderListRow(r))}</ul>
+                  <div className="phase-subhead">正式训练 · {formalRows.length}</div>
+                  <ul className="alist">{formalRows.map((r) => renderListRow(r))}</ul>
+                </>
+              )
+            }
+            return <ul className="alist">{visibleRows.map((r) => renderListRow(r))}</ul>
+          })()}
           <div className="legend">
             <span><i className="dot green" /> 绿 · 已对应库动作</span>
             <span><i className="dot amber" /> 黄 · 还没选定</span>
@@ -4527,247 +4711,247 @@ export function StudioPage() {
 
   /* ── 弹窗 ── */
 
-  function renderDemoPickModal() {
+  function renderPickClipModal(kind: 'demo' | 'highlight') {
     if (!sel) return null
     const list = visibleRows.length ? visibleRows : rows
-    // 当前清单选中的动作置顶，免往下翻
-    const ordered = [...list].sort((a, b) => {
-      if (a.ex.id === activeRowId) return -1
-      if (b.ex.id === activeRowId) return 1
-      return 0
-    })
+    if (!list.length) return null
+    const targetRow = list.find((r) => r.ex.id === pickRowId) || list.find((r) => r.ex.id === activeRowId) || list[0]
+    const name = targetRow.ex.spoken_name || targetRow.ex.exercise_name || `动作 ${targetRow.n}`
+    const lib = kind === 'demo' ? demoRowLibState(targetRow.ex) : highlightRowLibState(targetRow.ex)
+    const isBound = lib.kind === 'bound'
+    const topCandidates = (targetRow.ex.candidates || []).slice(0, 3)
+    const durText = `${fmtPrecise(sel.start)} → ${fmtPrecise(sel.end)} · ${(sel.end - sel.start).toFixed(1)}s`
+    const close = () => {
+      if (kind === 'demo') setDemoPickOpen(false)
+      else setHighlightPickOpen(false)
+      setPickSwapOpen(false)
+    }
+
     return (
-      <div className="modal-mask" role="dialog" aria-modal="true" aria-label="选择示范挂到哪条动作">
-        <div className="modal">
+      <div
+        className="modal-mask"
+        role="dialog"
+        aria-modal="true"
+        aria-label={kind === 'demo' ? '做成示范' : '做成教学视频'}
+      >
+        <div className="modal pick-clip-modal">
           <div className="modal-head">
             <div>
-              <h2>做成示范</h2>
+              <h2>{kind === 'demo' ? '做成示范' : '做成教学视频'}</h2>
               <p className="muted">
-                {fmtPrecise(sel.start)} → {fmtPrecise(sel.end)} · {(sel.end - sel.start).toFixed(1)}s
-                （限 {DEMO_MIN_SEC}～{DEMO_MAX_SEC} 秒）·{' '}
-                {isExerciseOnly
-                  ? '动作素材模式：写入对应库动作'
-                  : '按行判断：已绑库可挂本计划或写入库；未绑/失效先去对应'}
+                {durText}
+                {kind === 'demo'
+                  ? ` · 限 ${DEMO_MIN_SEC}～${DEMO_MAX_SEC} 秒`
+                  : ` · 限 ${HIGHLIGHT_MIN_SEC}～${HIGHLIGHT_MAX_SEC} 秒`}
               </p>
             </div>
-            <button type="button" className="link" onClick={() => setDemoPickOpen(false)} aria-label="关闭">
+            <button type="button" className="link" onClick={close} aria-label="关闭">
               ✕
             </button>
           </div>
-          <ul className="demo-pick-list">
-            {ordered.map((r) => {
-              const name = r.ex.spoken_name || r.ex.exercise_name || `动作 ${r.n}`
-              const lib = demoRowLibState(r.ex)
-              const preferred = r.ex.id === activeRowId
-              const statusEm =
-                lib.kind === 'stale'
-                  ? `绑库失效 · ${lib.skuName || '请重绑'}`
-                  : lib.kind === 'unbound'
-                    ? '未对应库动作'
-                    : lib.hasDemo === true
-                      ? `库有 · ${lib.skuName} · 已有示范`
-                      : lib.hasDemo === false
-                        ? `库有 · ${lib.skuName} · 尚无示范`
-                        : `库有 · ${lib.skuName}`
-              const canWriteLib = isExerciseOnly || lib.kind === 'bound'
-              return (
-                <li key={r.ex.id} className={`demo-pick-row${preferred ? ' prefer' : ''}`}>
-                  <div className="demo-pick-main" data-demo-pick-id={r.ex.id}>
-                    <span className="demo-pick-n num">{r.n}</span>
-                    <span className="demo-pick-body">
-                      <strong>{name}</strong>
-                      <em>{statusEm}</em>
-                    </span>
+
+          <div className="pick-focus-box">
+            <div className="pick-focus-row">
+              <div>
+                <span className="muted" style={{ fontSize: 12 }}>当前动作行</span>
+                <div style={{ fontWeight: 700, fontSize: 15, marginTop: 2 }}>
+                  #{targetRow.n} {name}
+                </div>
+              </div>
+              {list.length > 1 ? (
+                <select
+                  aria-label="切换动作行"
+                  value={targetRow.ex.id}
+                  onChange={(e) => {
+                    const nextId = e.target.value
+                    setPickRowId(nextId)
+                    setPickSwapOpen(false)
+                    const nextRow = list.find((r) => r.ex.id === nextId)
+                    setPickSearchQ(nextRow?.ex.spoken_name || nextRow?.ex.exercise_name || '')
+                  }}
+                >
+                  {list.map((r) => (
+                    <option key={r.ex.id} value={r.ex.id}>
+                      #{r.n} {r.ex.spoken_name || r.ex.exercise_name || `动作 ${r.n}`}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+            </div>
+
+            <div className="pick-action-grid">
+              {!isExerciseOnly ? (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={() =>
+                    void (kind === 'demo'
+                      ? attachDemoToRow(targetRow, false)
+                      : attachHighlightToRow(targetRow, false))
+                  }
+                >
+                  仅挂本计划
+                  <span className="pick-btn-sub">不改动作库（推荐常规使用）</span>
+                </button>
+              ) : null}
+
+              <div className="pick-lib-card">
+                <div className="pick-lib-head">
+                  <div>
+                    <strong>{isExerciseOnly ? '写入动作库' : '同时写入动作库'}</strong>
+                    <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                      {isBound
+                        ? `将写入：${lib.skuName}${
+                            'hasDemo' in lib
+                              ? lib.hasDemo === true
+                                ? '（已有示范，将替换）'
+                                : '（尚无示范）'
+                              : 'hasHighlight' in lib && lib.hasHighlight === true
+                                ? '（已有教学，将替换）'
+                                : '（尚无教学）'
+                          }`
+                        : lib.kind === 'stale'
+                          ? '原绑定已失效，请先选动作'
+                          : '尚未对应库动作'}
+                    </div>
                   </div>
-                  <div className="demo-pick-actions">
-                    {isExerciseOnly ? (
+                  <div className="pick-lib-btns">
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={busy}
+                      onClick={() => setPickSwapOpen((v) => !v)}
+                    >
+                      {pickSwapOpen ? '收起' : isBound ? '更换动作' : '选动作'}
+                    </button>
+                    {isBound ? (
                       <button
                         type="button"
                         className="btn sm accent-fill"
-                        disabled={busy || lib.kind === 'stale'}
-                        onClick={() => void attachDemoToRow(r, true)}
+                        disabled={busy}
+                        onClick={() =>
+                          void (kind === 'demo'
+                            ? attachDemoToRow(targetRow, true)
+                            : attachHighlightToRow(targetRow, true))
+                        }
                       >
-                        写入库
+                        确认写入
                       </button>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          className="btn sm"
-                          disabled={busy}
-                          title="只挂本计划，不改动作库（未绑库也可切）"
-                          onClick={() => void attachDemoToRow(r, false)}
-                        >
-                          挂本计划
-                        </button>
-                        {canWriteLib ? (
-                          <button
-                            type="button"
-                            className="btn sm accent-fill"
-                            disabled={busy}
-                            title={
-                              lib.hasDemo === true
-                                ? '替换该 SKU 现有示范'
-                                : '补进动作库示范'
-                            }
-                            onClick={() => void attachDemoToRow(r, true)}
-                          >
-                            {lib.hasDemo === true ? '替换库示范' : '补进库'}
-                          </button>
-                        ) : (
-                          <>
-                            {r.ex.candidates?.[0] ? (
-                              <button
-                                type="button"
-                                className="btn sm"
-                                disabled={busy}
-                                title={`直接绑为「${r.ex.candidates[0].name_zh}」并写入库`}
-                                onClick={() => void quickBindAndAttach(r, 'demo', 'candidate')}
-                              >
-                                绑「{r.ex.candidates[0].name_zh}」并入库
-                              </button>
-                            ) : null}
-                            <button
-                              type="button"
-                              className="btn sm accent-fill"
-                              disabled={busy}
-                              title={`新建动作「${name}」并写入库`}
-                              onClick={() => void quickBindAndAttach(r, 'demo', 'create')}
-                            >
-                              新建并入库
-                            </button>
-                          </>
-                        )}
-                      </>
-                    )}
+                    ) : null}
                   </div>
-                </li>
-              )
-            })}
-          </ul>
+                </div>
+
+                {pickSwapOpen || !isBound ? (
+                  <div className="pick-swap-panel">
+                    {topCandidates.length ? (
+                      <div className="pick-cand-list">
+                        <span className="muted" style={{ fontSize: 11 }}>AI 推荐候选：</span>
+                        {topCandidates.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            className="btn sm"
+                            disabled={busy}
+                            onClick={() => void bindAndAttachExercise(targetRow, kind, c)}
+                          >
+                            {c.name_zh}
+                            {c.score != null ? ` (${Math.round(c.score)}%)` : ''}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                    <div className="pick-search-row">
+                      <input
+                        value={pickSearchQ}
+                        onChange={(e) => setPickSearchQ(e.target.value)}
+                        placeholder="搜动作库中文名 / 英文 / 别名…"
+                      />
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={busy}
+                        onClick={() => void quickBindAndAttach(targetRow, kind, 'create')}
+                      >
+                        ＋ 新建「{name}」并入库
+                      </button>
+                    </div>
+                    {pickSearchHits.length ? (
+                      <div className="pick-hits-list">
+                        {pickSearchHits.map((hit) => (
+                          <button
+                            key={hit.id}
+                            type="button"
+                            className="pick-hit-item"
+                            disabled={busy}
+                            onClick={() => void bindAndAttachExercise(targetRow, kind, hit)}
+                          >
+                            <span>{hit.name_zh}</span>
+                            <em className="muted">
+                              {[hit.muscle, hit.gear].filter(Boolean).join(' · ')}
+                            </em>
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     )
   }
 
-  function renderHighlightPickModal() {
-    if (!sel) return null
-    const range = sel
-    const list = visibleRows.length ? visibleRows : rows
-    const ordered = [...list].sort((a, b) => {
-      if (a.ex.id === activeRowId) return -1
-      if (b.ex.id === activeRowId) return 1
-      return 0
-    })
+  function renderSyncModal() {
+    if (!syncModalOpen || !task) return null
     return (
-      <div className="modal-mask" role="dialog" aria-modal="true" aria-label="选择教学视频挂到哪条动作">
-        <div className="modal">
+      <div className="modal-mask" role="dialog" aria-modal="true" aria-label="同步更新到已发布计划">
+        <div className="modal" style={{ maxWidth: 460 }}>
           <div className="modal-head">
             <div>
-              <h2>做成教学视频</h2>
-              <p className="muted">
-                {fmtPrecise(range.start)} → {fmtPrecise(range.end)} · {(range.end - range.start).toFixed(1)}s
-                （限 {HIGHLIGHT_MIN_SEC}～{HIGHLIGHT_MAX_SEC} 秒，默认最长 {HIGHLIGHT_DEFAULT_CAP}s）·{' '}
-                {isExerciseOnly
-                  ? '动作素材模式：默认写入对应库动作'
-                  : '已绑库可挂本计划或写入库；未绑/失效先去对应'}
-              </p>
+              <h2>同步更新到已发布计划</h2>
+              <p className="muted">把工坊新切的示范、教学、要点或动作绑定同步到计划里</p>
             </div>
-            <button type="button" className="link" onClick={() => setHighlightPickOpen(false)} aria-label="关闭">
+            <button type="button" className="link" onClick={() => setSyncModalOpen(false)} aria-label="关闭">
               ✕
             </button>
           </div>
-          <ul className="demo-pick-list">
-            {ordered.map((r) => {
-              const name = r.ex.spoken_name || r.ex.exercise_name || `动作 ${r.n}`
-              const lib = highlightRowLibState(r.ex)
-              const preferred = r.ex.id === activeRowId
-              const statusEm =
-                lib.kind === 'stale'
-                  ? `绑库失效 · ${lib.skuName || '请重绑'}`
-                  : lib.kind === 'unbound'
-                    ? '未对应库动作'
-                    : lib.hasHighlight === true
-                      ? `库有 · ${lib.skuName} · 已有教学`
-                      : lib.hasHighlight === false
-                        ? `库有 · ${lib.skuName} · 尚无教学`
-                        : `库有 · ${lib.skuName}`
-              const canWriteLib = isExerciseOnly || lib.kind === 'bound'
-              return (
-                <li key={r.ex.id} className={`demo-pick-row${preferred ? ' prefer' : ''}`}>
-                  <div className="demo-pick-main" data-highlight-pick-id={r.ex.id}>
-                    <span className="demo-pick-n num">{r.n}</span>
-                    <span className="demo-pick-body">
-                      <strong>{name}</strong>
-                      <em>{statusEm}</em>
-                    </span>
-                  </div>
-                  <div className="demo-pick-actions">
-                    {isExerciseOnly ? (
-                      <button
-                        type="button"
-                        className="btn sm accent-fill"
-                        disabled={busy || lib.kind === 'stale'}
-                        onClick={() => void attachHighlightToRow(r, true)}
-                      >
-                        写入库
-                      </button>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          className="btn sm"
-                          disabled={busy}
-                          title="只挂本计划草稿，不改动作库"
-                          onClick={() => void attachHighlightToRow(r, false)}
-                        >
-                          挂草稿
-                        </button>
-                        {canWriteLib ? (
-                          <button
-                            type="button"
-                            className="btn sm accent-fill"
-                            disabled={busy}
-                            title={
-                              lib.hasHighlight === true
-                                ? '替换该 SKU 现有教学视频'
-                                : '补进动作库 highlight_video'
-                            }
-                            onClick={() => void attachHighlightToRow(r, true)}
-                          >
-                            {lib.hasHighlight === true ? '替换库教学' : '写入库'}
-                          </button>
-                        ) : (
-                          <>
-                            {r.ex.candidates?.[0] ? (
-                              <button
-                                type="button"
-                                className="btn sm"
-                                disabled={busy}
-                                title={`直接绑为「${r.ex.candidates[0].name_zh}」并写入教学视频`}
-                                onClick={() => void quickBindAndAttach(r, 'highlight', 'candidate')}
-                              >
-                                绑「{r.ex.candidates[0].name_zh}」并入库
-                              </button>
-                            ) : null}
-                            <button
-                              type="button"
-                              className="btn sm accent-fill"
-                              disabled={busy}
-                              title={`新建动作「${name}」并写入教学视频`}
-                              onClick={() => void quickBindAndAttach(r, 'highlight', 'create')}
-                            >
-                              新建并入库
-                            </button>
-                          </>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
+          <div className="sync-mode-list">
+            <label className={`sync-mode-item${syncMode === 'media_only' ? ' on' : ''}`}>
+              <input
+                type="radio"
+                name="sync-mode"
+                checked={syncMode === 'media_only'}
+                onChange={() => setSyncMode('media_only')}
+              />
+              <div>
+                <strong>仅同步素材与要点（推荐）</strong>
+                <p className="muted">更新示范视频、教学视频、口播要点与动作绑定，保留你在「计划详情」里改过的组数/次数/排序。</p>
+              </div>
+            </label>
+            <label className={`sync-mode-item${syncMode === 'overwrite' ? ' on' : ''}`}>
+              <input
+                type="radio"
+                name="sync-mode"
+                checked={syncMode === 'overwrite'}
+                onChange={() => setSyncMode('overwrite')}
+              />
+              <div>
+                <strong>用当前工坊草稿覆盖该板块</strong>
+                <p className="muted">适合在工坊里增删了动作或重拆了清单，会按当前草稿重建对应板块动作行。</p>
+              </div>
+            </label>
+          </div>
+          <div className="modal-foot" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+            <button type="button" className="btn" onClick={() => setSyncModalOpen(false)}>
+              取消
+            </button>
+            <button type="button" className="btn primary" disabled={busy} onClick={() => void onSyncPublishedPlan()}>
+              确认同步
+            </button>
+          </div>
         </div>
       </div>
     )
@@ -5148,8 +5332,9 @@ export function StudioPage() {
 
       {showIngest ? renderIngestModal() : null}
       {showRelink ? renderRelinkModal() : null}
-      {demoPickOpen ? renderDemoPickModal() : null}
-      {highlightPickOpen ? renderHighlightPickModal() : null}
+      {demoPickOpen ? renderPickClipModal('demo') : null}
+      {highlightPickOpen ? renderPickClipModal('highlight') : null}
+      {syncModalOpen ? renderSyncModal() : null}
       {renderCueDrawer()}
     </div>
   )

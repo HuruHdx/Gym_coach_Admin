@@ -355,6 +355,21 @@ export function fetchAiDraft(id: string) {
   })
 }
 
+export function batchSetCoachCore(payload: {
+  ids?: string[]
+  coach_core?: boolean
+  reset_all?: boolean
+  only_missing_demo?: boolean
+}) {
+  return request<{ ok: boolean; changed: number; reset_all?: boolean }>(
+    '/api/admin/exercises/batch-core',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  )
+}
+
 export type MediaPoolCandidate = {
   id: string
   name_zh: string
@@ -502,6 +517,10 @@ export type AdminPlanExercise = {
   alternatives: string[]
   note?: string | null
   thumb_url?: string | null
+  demo_url?: string | null
+  demo_cover_url?: string | null
+  highlight_url?: string | null
+  highlight_cover_url?: string | null
   pending?: boolean
 }
 
@@ -770,6 +789,7 @@ export type StudioDraft = {
   cover_url?: string | null
   mode?: string
   parse_engine?: 'llm' | 'heuristic' | string
+  unsynced_changes?: boolean
   blocks: StudioBlockDraft[]
 }
 
@@ -1109,6 +1129,22 @@ export function confirmStudioPlan(payload: {
     cues_synced?: number
     merged_task_ids?: number[]
   }>('/api/admin/studio/confirm-plan', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function syncStudioPlan(
+  taskId: number,
+  payload: { draft?: StudioDraft; mode?: 'media_only' | 'overwrite' },
+) {
+  return request<{
+    ok: boolean
+    plan_id: string
+    mode: string
+    updated_rows: number
+    task: StudioTask
+  }>(`/api/admin/studio/tasks/${taskId}/sync-plan`, {
     method: 'POST',
     body: JSON.stringify(payload),
   })

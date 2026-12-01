@@ -796,7 +796,19 @@ export function PlanDetailPage() {
                               <span className="ph" />
                             )}
                             <div>
-                              <strong>{ex.exercise_name || '（空槽位）'}</strong>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <strong>{ex.exercise_name || '（空槽位）'}</strong>
+                                {ex.demo_url ? (
+                                  <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 4, background: 'rgba(196,250,112,0.18)', color: 'var(--f-accent, #c4fa70)' }}>
+                                    示范
+                                  </span>
+                                ) : null}
+                                {ex.highlight_url ? (
+                                  <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 4, background: 'rgba(99,179,237,0.18)', color: '#7dd3fc' }}>
+                                    教学
+                                  </span>
+                                ) : null}
+                              </div>
                               <button
                                 type="button"
                                 className="link"
