@@ -1176,6 +1176,28 @@ export type AiOpsMissDiagnose = {
   suggested_alias?: string | null
 }
 
+export type AiOpsLangfuseLink = {
+  trace_id?: string | null
+  trace_url?: string | null
+}
+
+export type AiOpsSnapshotExtra = {
+  active_plan?: {
+    title?: string
+    days_per_week?: number
+    next_block_title?: string
+    next_block_muscles?: string[]
+  } | null
+  chat_mode?: string
+  route?: string
+  branch?: string
+  input_draft?: { title?: string | null; items?: Array<{ title?: string }> }
+  output_card?: { title?: string; card_type?: string; items?: Array<{ title?: string }> }
+  profile?: Record<string, unknown>
+  history?: Array<{ role?: string; text?: string; card_title?: string | null }>
+  avoid_exercises?: string[]
+}
+
 export type AiOpsFeedbackItem = {
   id: number
   created_at: string | null
@@ -1193,7 +1215,73 @@ export type AiOpsFeedbackItem = {
     root_cause?: string
     fix_hint?: string
     assert_draft?: string
+    summary?: string
   } | null
+  langfuse?: AiOpsLangfuseLink | null
+  snapshot_extra?: AiOpsSnapshotExtra | null
+}
+
+export type EvalAssertion = {
+  type?: string
+  value?: string
+  config?: Record<string, unknown>
+  metric?: string | null
+  judge?: string
+  rubricPrompt?: string
+}
+
+export type EvalTrialItem = {
+  pass: boolean
+  answer?: string
+  error?: string | null
+  results?: Array<{ pass?: boolean; reason?: string; metric?: string | null; type?: string; value?: string }>
+}
+
+export type EvalCaseCandidate = {
+  id: number
+  feedback_id: number
+  trace_id: number | null
+  status: string
+  gate_status: string
+  replay_fidelity: string
+  diagnosis: {
+    root_cause?: string
+    fix_hint?: string
+    summary?: string
+    judge_only?: boolean
+    note?: string
+  }
+  case_payload: {
+    description?: string
+    vars?: Record<string, unknown>
+    assert?: EvalAssertion[]
+    metadata?: { dims?: string[] }
+  }
+  case_hash: string
+  gate_report: {
+    errors?: string[]
+    warnings?: string[]
+    similar_cases?: Array<{ file: string; question: string; score: number }>
+    static_results?: Record<string, unknown>
+  }
+  trial_result: {
+    runs: number
+    pass_count: number
+    fail_count: number
+    case_hash?: string | null
+    forced_reason?: string | null
+    items: EvalTrialItem[]
+  } | null
+  promoted_file: string | null
+  answer?: string
+  tags?: string[]
+  note?: string
+  langfuse?: AiOpsLangfuseLink | null
+  snapshot_extra?: AiOpsSnapshotExtra | null
+  write_mode?: string
+  yaml?: string
+  created_at?: string | null
+  updated_at?: string | null
 }
 
 export function fetchAiOpsMisses(status = 'pending') {
@@ -1277,6 +1365,59 @@ export function discardAiOpsFeedback(id: number) {
     `/api/admin/ai-ops/feedbacks/${id}/discard`,
     { method: 'POST' },
   )
+}
+
+export function fetchEvalCandidates(status?: string) {
+  const params = new URLSearchParams()
+  if (status) params.set('status', status)
+  const query = params.toString()
+  return request<{ items: EvalCaseCandidate[]; total: number }>(
+    `/api/admin/ai-ops/candidates${query ? `?${query}` : ''}`,
+  )
+}
+
+export function createEvalCandidate(feedbackId: number, note?: string) {
+  return request<EvalCaseCandidate>(`/api/admin/ai-ops/candidates/from-feedback/${feedbackId}`, {
+    method: 'POST',
+    body: JSON.stringify({ note: note || null }),
+  })
+}
+
+export function patchEvalCandidate(
+  id: number,
+  payload: { case_payload?: Record<string, unknown>; assertions?: EvalAssertion[] },
+) {
+  return request<EvalCaseCandidate>(`/api/admin/ai-ops/candidates/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function trialEvalCandidate(id: number, runs?: number) {
+  return request<EvalCaseCandidate>(`/api/admin/ai-ops/candidates/${id}/trial`, {
+    method: 'POST',
+    body: JSON.stringify(runs ? { runs } : {}),
+  })
+}
+
+export function forceFixedEvalCandidate(id: number, reason: string) {
+  return request<EvalCaseCandidate>(`/api/admin/ai-ops/candidates/${id}/force-fixed`, {
+    method: 'POST',
+    body: JSON.stringify({ reason }),
+  })
+}
+
+export function promoteEvalCandidate(id: number, replaceFile?: string | null) {
+  return request<EvalCaseCandidate>(`/api/admin/ai-ops/candidates/${id}/promote`, {
+    method: 'POST',
+    body: JSON.stringify({ replace_file: replaceFile || null }),
+  })
+}
+
+export function rejectEvalCandidate(id: number) {
+  return request<EvalCaseCandidate>(`/api/admin/ai-ops/candidates/${id}/reject`, {
+    method: 'POST',
+  })
 }
 
 export type AiOpsPlanGapItem = {

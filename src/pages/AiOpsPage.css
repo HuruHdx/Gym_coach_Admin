@@ -334,3 +334,83 @@
   font-size: var(--fs-meta);
   padding: 12px 0;
 }
+
+.ai-ops .review-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ai-ops .meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  color: var(--text-2);
+  font-size: var(--fs-meta);
+}
+
+.ai-ops .meta-bar a {
+  color: var(--accent-text);
+}
+
+.ai-ops .thread {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-ops .bubble {
+  max-width: 92%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  white-space: pre-wrap;
+}
+
+.ai-ops .bubble.user {
+  align-self: flex-end;
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+}
+
+.ai-ops .draft-compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.ai-ops .draft-compare > div,
+.ai-ops .trial-run {
+  padding: 8px 10px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  border-radius: 10px;
+}
+
+.ai-ops .avoid {
+  color: var(--danger, #c45c26);
+  font-size: var(--fs-meta);
+}
+
+.ai-ops .badge-row,
+.ai-ops .actions,
+.ai-ops .regen,
+.ai-ops .similar-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.ai-ops .assert-box,
+.ai-ops .regen input {
+  width: 100%;
+  min-height: 36px;
+  margin-top: 6px;
+  font-size: 16px;
+}
+
+.ai-ops .assert-box {
+  min-height: 140px;
+  font-family: ui-monospace, monospace;
+}
