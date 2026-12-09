@@ -1,0 +1,152 @@
+.mobile-upload {
+  box-sizing: border-box;
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: 28px 20px 40px;
+  background: var(--bg);
+  color: var(--text-1);
+  font-family: var(--font-ui);
+}
+
+.mobile-upload *,
+.mobile-upload *::before,
+.mobile-upload *::after {
+  box-sizing: border-box;
+}
+
+.mobile-upload-head .eyebrow {
+  margin: 0 0 6px;
+  color: var(--text-3);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+}
+
+.mobile-upload h1 {
+  margin: 0;
+  font-size: 28px;
+  line-height: 1.2;
+}
+
+.mobile-upload .lead {
+  margin: 8px 0 0;
+  color: var(--text-2);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+.mobile-upload .file-pick {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 28px;
+  padding: 28px 16px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 16px;
+  background: var(--surface);
+  text-align: center;
+  cursor: pointer;
+}
+
+.mobile-upload input {
+  font-size: 16px;
+}
+
+.mobile-upload .file-pick input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+.mobile-upload .file-pick strong {
+  font-size: 18px;
+}
+
+.mobile-upload .file-pick span {
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 1.4;
+  word-break: break-all;
+}
+
+.mobile-upload .merge-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 18px;
+  font-size: 16px;
+}
+
+.mobile-upload .merge-row input {
+  width: 20px;
+  height: 20px;
+}
+
+.mobile-upload .title-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 16px;
+  color: var(--text-2);
+  font-size: 14px;
+}
+
+.mobile-upload input[type='text'],
+.mobile-upload .title-field input {
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text-1);
+  font-size: 16px;
+}
+
+.mobile-upload .upload-go {
+  width: 100%;
+  min-height: 52px;
+  margin-top: 22px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 17px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.mobile-upload .upload-go:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.mobile-upload .receipt {
+  margin: 16px 0 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.mobile-upload .receipt.ok {
+  background: var(--done-bg);
+  color: var(--done);
+}
+
+.mobile-upload .receipt.bad {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.mobile-upload .foot {
+  margin-top: 28px;
+  text-align: center;
+}
+
+.mobile-upload .foot a {
+  color: var(--accent-text);
+  font-size: 15px;
+}

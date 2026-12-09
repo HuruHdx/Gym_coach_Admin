@@ -10,7 +10,7 @@ const NAV = [
   { to: '/plans', label: '计划模板' },
   { to: '/media-pool', label: '媒体池' },
   { to: '/studio', label: '内容工坊' },
-  { to: '/ai-ops', label: 'AI Ops' },
+  { to: '/eval', label: '评测中心' },
 ]
 
 export function AdminShell() {

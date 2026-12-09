@@ -24,27 +24,64 @@ import './ExercisesPage.css'
 
 const PAGE_SIZE = 30
 
-const SCOPE_TABS = [
-  { value: 'active', label: '精选正式库' },
-  { value: 'pool', label: '待整理参考池' },
-  { value: 'all', label: '全量' },
-  { value: 'hidden', label: '已下架' },
+const LIBRARY_TABS = [
+  { id: 'core', label: '精选主力' },
+  { id: 'pictured', label: '有图扩展' },
+  { id: 'pool', label: '无图冷库（H5 隐藏）' },
+  { id: 'hidden', label: '已下架' },
 ] as const
+
+type LibraryTab = (typeof LIBRARY_TABS)[number]['id']
+
+/**
+ * 四个 Tab 都落在现有 scope + coach_core 上。
+ * scope=active 与 coach_core=true 都进「精选主力」，避免两个参数各选一个 Tab。
+ * 只有搜索词、又没写 scope/coach_core 时搜全库。
+ */
+function resolveLibraryView(params: URLSearchParams): {
+  tab: LibraryTab | null
+  scope: 'active' | 'pool' | 'hidden' | 'all'
+  coachCore: boolean | undefined
+} {
+  const scopeRaw = params.get('scope')
+  const coreRaw = params.get('coach_core')
+  const hasQuery = Boolean((params.get('q') || '').trim())
+  const coachCore = parseBoolParam(coreRaw)
+
+  if (scopeRaw === 'pool') return { tab: 'pool', scope: 'pool', coachCore }
+  if (scopeRaw === 'hidden') return { tab: 'hidden', scope: 'hidden', coachCore }
+  if (scopeRaw === 'all') return { tab: null, scope: 'all', coachCore }
+  if (coreRaw === 'true' || scopeRaw === 'active') {
+    if (coreRaw === 'false') return { tab: 'pictured', scope: 'active', coachCore: false }
+    return { tab: 'core', scope: 'active', coachCore: true }
+  }
+  if (coreRaw === 'false') return { tab: 'pictured', scope: 'active', coachCore: false }
+  if (hasQuery) return { tab: null, scope: 'all', coachCore: undefined }
+  return { tab: 'core', scope: 'active', coachCore: true }
+}
+
+function tabFilters(tab: LibraryTab): Record<string, string | null> {
+  if (tab === 'core') return { scope: 'active', coach_core: 'true' }
+  if (tab === 'pictured') return { scope: 'active', coach_core: 'false' }
+  if (tab === 'pool') return { scope: 'pool', coach_core: null }
+  return { scope: 'hidden', coach_core: null }
+}
 
 function statusLabel(item: ExerciseListItem): { text: string; wait: boolean } {
   if (!item.is_valid_exercise) return { text: '已下架', wait: true }
   if (item.needs_review) return { text: '待复核', wait: true }
-  if (!item.has_demo && item.media_state === 'none') return { text: '缺素材', wait: true }
+  if (item.media_state === 'none') return { text: '无图待补', wait: true }
   if (item.coach_core) return { text: '主力', wait: false }
   return { text: '可用', wait: false }
 }
 
-function mediaBadge(item: ExerciseListItem): { text: string; ready: boolean } {
-  if (item.has_demo && item.has_highlight) return { text: '示范 + 教学', ready: true }
-  if (item.has_demo) return { text: '循环示范', ready: true }
-  if (item.has_highlight) return { text: '教学视频', ready: true }
-  if (item.media_state === 'frames_only') return { text: '仅起止静图', ready: false }
-  return { text: '待补视频', ready: false }
+function mediaBadge(item: ExerciseListItem): { text: string; tone: 'ready' | 'neutral' | 'wait' } {
+  if (item.has_demo && item.has_highlight) return { text: '示范 + 教学', tone: 'ready' }
+  if (item.has_demo) return { text: '循环示范', tone: 'ready' }
+  if (item.has_highlight) return { text: '教学视频', tone: 'ready' }
+  if (item.media_state === 'frames_only') return { text: '起止静图', tone: 'neutral' }
+  if (item.media_state === 'none') return { text: '无图待补', tone: 'wait' }
+  return { text: '待补视频', tone: 'neutral' }
 }
 
 function slotRoleLabels(roles: string[] | undefined): string {
@@ -83,7 +120,7 @@ export function ExercisesPage() {
   const tableWrapRef = useRef<HTMLDivElement>(null)
   const restoreScrollRef = useRef(takeExercisesScroll())
 
-  const scope = params.get('scope') || (params.get('q') ? 'all' : 'active')
+  const view = useMemo(() => resolveLibraryView(params), [params])
 
   const query = useMemo(() => {
     const page = Math.max(1, Number(params.get('page') || 1) || 1)
@@ -93,15 +130,15 @@ export function ExercisesPage() {
       muscle: params.get('muscle') || undefined,
       sub_region: params.get('sub_region') || undefined,
       gear: params.get('gear') || undefined,
-      coach_core: parseBoolParam(params.get('coach_core')),
+      coach_core: view.coachCore,
       needs_review: parseBoolParam(params.get('needs_review')),
       has_demo: parseBoolParam(params.get('has_demo')),
-      scope,
+      scope: view.scope,
       sort,
       page,
       page_size: PAGE_SIZE,
     }
-  }, [params, scope])
+  }, [params, view])
 
   useEffect(() => {
     rememberExercisesReturn(params.toString(), tableWrapRef.current?.scrollTop || 0)
@@ -286,7 +323,7 @@ export function ExercisesPage() {
             {query.muscle ? ` · ${query.muscle}` : ''}
             {query.sub_region ? ` · ${query.sub_region}` : ''}
             {query.gear ? ` · ${query.gear}` : ''}
-            {query.coach_core ? ' · 仅主力' : ''}
+            {view.scope === 'all' ? ' · 全库' : ''}
             {query.has_demo === false ? ' · 缺循环示范' : ''}
             {query.needs_review ? ' · 待复核' : ''}
             {total > 0 ? ` · 第 ${page}/${pageCount} 页` : ''}
@@ -309,12 +346,12 @@ export function ExercisesPage() {
       </div>
 
       <div className="scope-tabs">
-        {SCOPE_TABS.map((t) => (
+        {LIBRARY_TABS.map((t) => (
           <button
-            key={t.value}
+            key={t.id}
             type="button"
-            className={`scope-tab ${scope === t.value ? 'on' : ''}`}
-            onClick={() => patchFilters({ scope: t.value })}
+            className={`scope-tab ${view.tab === t.id ? 'on' : ''}`}
+            onClick={() => patchFilters(tabFilters(t.id))}
           >
             {t.label}
           </button>
@@ -355,13 +392,6 @@ export function ExercisesPage() {
           ]}
           onChange={(value) => patchFilters({ sort: value || 'updated_desc' })}
         />
-        <button
-          type="button"
-          className={`chip ${query.coach_core ? 'on' : ''}`}
-          onClick={() => patchFilters({ coach_core: query.coach_core ? null : 'true' })}
-        >
-          仅看主力
-        </button>
         <button
           type="button"
           className={`chip ${query.has_demo === false ? 'on' : ''}`}
@@ -480,7 +510,9 @@ export function ExercisesPage() {
                           </div>
                         </td>
                         <td>
-                          <span className={`media-pill ${mb.ready ? 'ready' : ''}`}>{mb.text}</span>
+                          <span className={`media-pill ${mb.tone === 'ready' ? 'ready' : ''} ${mb.tone === 'wait' ? 'wait' : ''}`}>
+                            {mb.text}
+                          </span>
                         </td>
                         <td>
                           {(item.aliases || []).slice(0, 3).map((alias) => (

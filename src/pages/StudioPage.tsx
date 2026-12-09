@@ -17,6 +17,7 @@ import {
   ingestStudioBatch,
   mediaSrc,
   previewStudioClip,
+  purgeStudioTaskSource,
   pairStudioCues,
   quickCreateStudioExercise,
   reparseStudioTask,
@@ -30,6 +31,7 @@ import {
   updateExercise,
   uploadStudioFallback,
   uploadStudioTaskCover,
+  verifyStudioTaskVlm,
   writeStudioCues,
   type AdminPlanListItem,
   type ExerciseListItem,
@@ -602,6 +604,14 @@ function mediaTag(ex: StudioExerciseDraft): { label: string; cls: string; title?
   }
 }
 
+function vlmBadge(ex: StudioExerciseDraft): { label: string; cls: string; title: string } | null {
+  const reason = (ex.vlm_reason || '').trim()
+  if (ex.vlm_verdict === 'green') return { label: '视觉通过', cls: 'ok', title: reason || '视觉通过' }
+  if (ex.vlm_verdict === 'yellow') return { label: '视觉存疑', cls: 'amber', title: reason || '视觉存疑' }
+  if (ex.vlm_verdict === 'red') return { label: '无标准示范', cls: 'red', title: reason || '无标准示范' }
+  return null
+}
+
 function setsText(ex: StudioExerciseDraft) {
   const sets = ex.target_sets ?? '?'
   const reps = ex.target_reps || '?'
@@ -732,6 +742,8 @@ export function StudioPage() {
     whisper_model?: string | null
     llm?: boolean
     llm_model?: string | null
+    vlm?: boolean
+    vlm_model?: string | null
   } | null>(null)
   const [cookies, setCookies] = useState<CookieState>({
     source: 'browser',
@@ -772,6 +784,10 @@ export function StudioPage() {
   const [appendMode, setAppendMode] = useState<'new' | 'append' | 'compose'>('new')
   /** 多条合成：勾选的其它可发布任务 */
   const [composeTaskIds, setComposeTaskIds] = useState<number[]>([])
+  /** 发布成功后删原始大视频；默认开，只保留已切片段和封面 */
+  const [purgeSourceOnPublish, setPurgeSourceOnPublish] = useState(true)
+  const [mobileHintOpen, setMobileHintOpen] = useState(false)
+  const [vlmBusy, setVlmBusy] = useState(false)
   const [planPickQ, setPlanPickQ] = useState('')
   const [planPickItems, setPlanPickItems] = useState<AdminPlanListItem[]>([])
   const [planPickBusy, setPlanPickBusy] = useState(false)
@@ -1047,7 +1063,20 @@ export function StudioPage() {
   const playSrc = mediaSrc(task?.play_url || task?.stored_path)
   const status = task?.status || ''
   const failedState = status === 'failed' || status === 'needs_manual_upload'
-  const workbench = Boolean(task && playSrc && !failedState && status !== 'queued' && status !== 'downloading')
+  const sourcePurged = Boolean(task && !playSrc && task.result_ref?.source_purged_at)
+  const workbench = Boolean(
+    task &&
+      (playSrc || (sourcePurged && status === 'done')) &&
+      !failedState &&
+      status !== 'queued' &&
+      status !== 'downloading',
+  )
+  const canPurgeSource = Boolean(
+    task?.stored_path &&
+      status !== 'downloading' &&
+      status !== 'transcribing' &&
+      status !== 'parsing',
+  )
 
   // 切任务 / 存草稿后若 duration 被清掉，视频同 src 不会再派 loadedmetadata，这里兜底同步
   useEffect(() => {
@@ -1519,6 +1548,28 @@ export function StudioPage() {
     }
   }
 
+  async function onPurgeSource() {
+    if (activeId == null || !task?.stored_path) return
+    if (
+      !window.confirm(
+        '清理原始大视频？已切出的示范片段与封面会保留。之后要重切，需要重新上传源视频。',
+      )
+    ) {
+      return
+    }
+    setBusy(true)
+    try {
+      const res = await purgeStudioTaskSource(activeId)
+      await reloadList()
+      await refreshActive(activeId)
+      toast.ok(`已清理源视频，已释放 ${res.freed_mb ?? 0} MB`)
+    } catch (err: unknown) {
+      toast.err(err instanceof Error ? err.message : '清理源视频失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function onRetranscribe() {
     if (activeId == null) return
     if (
@@ -1585,6 +1636,33 @@ export function StudioPage() {
       toast.err(err instanceof Error ? err.message : '跳过失败')
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function onVlmVerify() {
+    if (activeId == null) return
+    setBusy(true)
+    setVlmBusy(true)
+    try {
+      const res = await verifyStudioTaskVlm(activeId)
+      setTask(res.task)
+      setDraft(asDraft(res.task.draft_json))
+      toast.ok(`校验完成：绿 ${res.green} · 黄 ${res.yellow} · 红 ${res.red}`)
+    } catch (err: unknown) {
+      toast.err(err instanceof Error ? err.message : 'VLM 校验失败')
+    } finally {
+      setVlmBusy(false)
+      setBusy(false)
+    }
+  }
+
+  async function copyMobileUploadPath() {
+    const path = '/studio/mobile-upload'
+    try {
+      await navigator.clipboard.writeText(path)
+      toast.ok('已复制路径')
+    } catch {
+      toast.err('复制失败，请手动选择路径')
     }
   }
 
@@ -2432,6 +2510,9 @@ export function StudioPage() {
     }
     setBusy(true)
     try {
+      const cover = ex.cover_sec
+      const coverInRange =
+        cover != null && Number.isFinite(Number(cover)) && Number(cover) >= range.start && Number(cover) <= range.end
       const res = await attachStudioDemo({
         task_id: activeId,
         exercise_id: exerciseId || undefined,
@@ -2439,6 +2520,7 @@ export function StudioPage() {
         end: range.end,
         row_id: ex.id,
         write_to_library: writeToLibrary,
+        ...(coverInRange ? { cover_sec: Number(cover) } : {}),
       })
       const demoUrl = mediaSrc(res.demo?.demo_url || null) || undefined
       const coverUrl = mediaSrc(res.demo?.cover_url || null) || undefined
@@ -2922,17 +3004,20 @@ export function StudioPage() {
         append_to_plan_id: appendId,
         merge_task_ids: mergeIds.length ? mergeIds : null,
         publish: isExerciseOnly ? false : publish,
+        ...(publish && !isExerciseOnly ? { purge_source: purgeSourceOnPublish } : {}),
       })
+      const freedMb = Number(res.purged_source_mb || 0)
+      const freedTip = freedMb > 0 ? `，已释放 ${freedMb} MB 源视频空间` : ''
       if (isExerciseOnly) {
         toast.ok(`已写入示范 ${res.attached ?? 0} 条`)
       } else if (res.plan_id) {
         const blockN = res.block_ids?.length ?? 0
         toast.ok(
-          appendId
+          (appendId
             ? `已作为新板块并入《${appendTitle}》`
             : mergeIds.length
               ? `已合成《${appendTitle}》· ${blockN || mergeIds.length + 1} 个板块`
-              : `已创建《${appendTitle}》${blockN ? ` · ${blockN} 个板块` : ''}`,
+              : `已创建《${appendTitle}》${blockN ? ` · ${blockN} 个板块` : ''}`) + freedTip,
         )
         setComposeTaskIds([])
         await reloadList().catch(() => undefined)
@@ -3623,11 +3708,16 @@ export function StudioPage() {
             <span className="panel-head-actions">
               <span className="num">
                 {duration ? `${fmtMmss(duration)} · ` : ''}
-                {task.source_type === 'upload' || !task.source_url ? '本地视频' : '已下载'}
+                {sourcePurged
+                  ? '源视频已清理'
+                  : task.source_type === 'upload' || !task.source_url
+                    ? '本地视频'
+                    : '已下载'}
               </span>
             </span>
           </div>
-          <div className="video-box">
+          <div className={`video-box${playSrc ? '' : ' purged'}`}>
+            {playSrc ? (
             <video
               key={playSrc || 'none'}
               ref={videoRef}
@@ -3667,6 +3757,11 @@ export function StudioPage() {
                 stopSelLoop()
               }}
             />
+            ) : (
+              <div className="placeholder-block small source-purged">
+                原始大视频已清理，已切出的示范片段与封面均已保留；如需重切可重新上传源视频。
+              </div>
+            )}
           </div>
         </div>
         {renderWave()}
@@ -3855,6 +3950,7 @@ export function StudioPage() {
   function renderListRow(r: Row) {
     const t = trafficOf(r.ex)
     const tag = mediaTag(r.ex)
+    const vlm = vlmBadge(r.ex)
     const at = anchorOf(r.ex)
     const on = r.ex.id === activeRowId
     const suspect = Boolean(r.ex.suspect)
@@ -3882,6 +3978,12 @@ export function StudioPage() {
                   {tag.label}
                 </span>
               ) : null}
+              {vlm ? (
+                <span className={`tag ${vlm.cls}`} title={vlm.title}>
+                  {vlm.label}
+                </span>
+              ) : null}
+              {r.ex.vlm_reason ? <span className="arow-at">{r.ex.vlm_reason}</span> : null}
             </span>
           </span>
         </button>
@@ -4138,6 +4240,16 @@ export function StudioPage() {
     return (
       <div className="right-foot">
         <p className={`foot-status${published && unsynced ? ' warn' : ''}`}>{statusText}</p>
+        {!isExerciseOnly && !published ? (
+          <label className="purge-publish">
+            <input
+              type="checkbox"
+              checked={purgeSourceOnPublish}
+              onChange={(e) => setPurgeSourceOnPublish(e.target.checked)}
+            />
+            发布后自动清理原始大视频（保留已切小片段与封面）
+          </label>
+        ) : null}
         <div className="foot-actions">
           <button type="button" className="btn" disabled={busy || !task} onClick={() => void onSaveDraft()}>
             存草稿
@@ -4220,10 +4332,41 @@ export function StudioPage() {
         重新拆动作
       </button>
     ) : null
+    const vlmOn = Boolean(deps?.vlm)
+    const vlmBtn = (
+      <button
+        type="button"
+        className="btn sm"
+        disabled={busy || !hasLocalVideo || !vlmOn}
+        title={
+          vlmOn
+            ? hasLocalVideo
+              ? '用抽帧拼图核对标准示范时段'
+              : '还没有本地源视频'
+            : '需在后端 .env 开启 VLM_ENABLED 并配置 VLM_API_KEY'
+        }
+        onClick={() => void onVlmVerify()}
+      >
+        {vlmBusy ? '校验中…' : 'VLM 校验'}
+      </button>
+    )
+    const purgeBtn = canPurgeSource ? (
+      <button
+        type="button"
+        className="btn sm"
+        disabled={busy}
+        title="只删原始大视频，已切片段和封面留着"
+        onClick={() => void onPurgeSource()}
+      >
+        清理源视频
+      </button>
+    ) : null
     const toolBtns = (
       <span className="btn-row" style={{ gap: 6 }}>
         {retranscribeBtn}
         {reparseBtn}
+        {vlmBtn}
+        {purgeBtn}
       </span>
     )
 
@@ -5281,11 +5424,23 @@ export function StudioPage() {
               </button>
             </>
           ) : null}
+          <button type="button" className="btn sm" onClick={() => setMobileHintOpen((v) => !v)}>
+            手机直传
+          </button>
           <button type="button" className="btn new-task" onClick={() => void openIngest()}>
             ＋ 新建任务
           </button>
         </div>
       </header>
+      {mobileHintOpen ? (
+        <div className="mobile-hint" role="status">
+          <span>手机连同一 Wi-Fi，把地址里的 localhost 换成电脑局域网 IP，即可打开</span>
+          <code>/studio/mobile-upload</code>
+          <button type="button" className="btn sm" onClick={() => void copyMobileUploadPath()}>
+            复制路径
+          </button>
+        </div>
+      ) : null}
 
       {task ? renderStepper() : null}
       {banner}

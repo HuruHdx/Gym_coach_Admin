@@ -85,6 +85,10 @@
   color: var(--warn);
 }
 
+.stat-meta .soft-miss {
+  color: color-mix(in srgb, var(--warn) 55%, var(--text-2));
+}
+
 .main-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.45fr) minmax(300px, 0.7fr);

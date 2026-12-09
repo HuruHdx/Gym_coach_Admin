@@ -9,6 +9,7 @@ import { MediaPoolPage } from './pages/MediaPoolPage'
 import { PlanDetailPage } from './pages/PlanDetailPage'
 import { PlansPage } from './pages/PlansPage'
 import { AiOpsPage } from './pages/AiOpsPage'
+import { StudioMobileUploadPage } from './pages/StudioMobileUploadPage'
 import { StudioPage } from './pages/StudioPage'
 
 function RequireAuth() {
@@ -23,6 +24,7 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route element={<RequireAuth />}>
+        <Route path="/studio/mobile-upload" element={<StudioMobileUploadPage />} />
         <Route element={<AdminShell />}>
           <Route path="/" element={<Navigate to="/dashboard" replace />} />
           <Route path="/dashboard" element={<DashboardPage />} />
@@ -33,7 +35,8 @@ export default function App() {
           <Route path="/plans/:id" element={<PlanDetailPage />} />
           <Route path="/studio" element={<StudioPage />} />
           <Route path="/video-studio" element={<Navigate to="/studio" replace />} />
-          <Route path="/ai-ops" element={<AiOpsPage />} />
+          <Route path="/eval" element={<AiOpsPage />} />
+          <Route path="/ai-ops" element={<Navigate to="/eval" replace />} />
         </Route>
       </Route>
       <Route path="*" element={<Navigate to="/dashboard" replace />} />

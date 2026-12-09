@@ -1,7 +1,8 @@
 import { clearSession, getToken } from './auth'
 
-const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/$/, '') ||
-  'http://127.0.0.1:8000'
+const API_BASE =
+  (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/$/, '') ||
+  (import.meta.env.DEV ? '' : 'http://127.0.0.1:8000')
 
 export type AdminHealth = {
   ok: boolean
@@ -70,6 +71,9 @@ export type OverviewStats = {
     exercises: number
     active_exercises?: number
     coach_core: number
+    core_with_media?: number
+    core_missing_media?: number
+    active_catalog_count?: number
     core_with_demo?: number
     core_missing_demo?: number
     demo_core_rate?: number
@@ -775,6 +779,11 @@ export type StudioExerciseDraft = {
     common_mistakes_zh?: string[]
     instructions_zh?: string[]
   } | null
+  /** 豆包抽帧二次校验：与绑定灯色 traffic 独立 */
+  vlm_verdict?: 'green' | 'yellow' | 'red' | null
+  vlm_reason?: string | null
+  /** 动作发力最清晰的源视频秒数；做成示范时若落在选区内则用作封面 */
+  cover_sec?: number | null
 }
 
 export type StudioBlockDraft = {
@@ -867,6 +876,8 @@ export function fetchStudioDeps() {
     llm?: boolean
     llm_model?: string | null
     cookie_source?: string
+    vlm?: boolean
+    vlm_model?: string | null
   }>('/api/admin/studio/deps')
 }
 
@@ -918,6 +929,21 @@ export function skipStudioTranscribe(taskId: number) {
 export function reparseStudioTask(taskId: number) {
   return request<StudioTask>(`/api/admin/studio/tasks/${taskId}/reparse`, {
     method: 'POST',
+  })
+}
+
+export function verifyStudioTaskVlm(taskId: number, rowIds?: string[]) {
+  return request<{
+    ok: boolean
+    task_id: number
+    checked: number
+    green: number
+    yellow: number
+    red: number
+    task: StudioTask
+  }>(`/api/admin/studio/tasks/${taskId}/vlm-verify`, {
+    method: 'POST',
+    body: JSON.stringify(rowIds && rowIds.length ? { row_ids: rowIds } : {}),
   })
 }
 
@@ -1079,6 +1105,8 @@ export function attachStudioDemo(payload: {
   row_id?: string
   /** true=写入动作库 SKU；默认 false 只挂本计划/草稿行 */
   write_to_library?: boolean
+  /** 落在选区内时用作封面帧 */
+  cover_sec?: number | null
 }) {
   return request<{
     ok: boolean
@@ -1120,6 +1148,8 @@ export function confirmStudioPlan(payload: {
   /** 多条合成一套：其它可发布任务 id（不含当前 task_id） */
   merge_task_ids?: number[] | null
   publish?: boolean
+  /** 发布成功后删除原始大视频，保留已切片段与封面 */
+  purge_source?: boolean
 }) {
   return request<{
     ok: boolean
@@ -1128,9 +1158,23 @@ export function confirmStudioPlan(payload: {
     attached?: number
     cues_synced?: number
     merged_task_ids?: number[]
+    purged_source_mb?: number
+    purged_task_ids?: number[]
   }>('/api/admin/studio/confirm-plan', {
     method: 'POST',
     body: JSON.stringify(payload),
+  })
+}
+
+export function purgeStudioTaskSource(taskId: number) {
+  return request<{
+    ok: boolean
+    task_id: number
+    freed_bytes: number
+    freed_mb: number
+    deleted_files: string[]
+  }>(`/api/admin/studio/tasks/${taskId}/purge-source`, {
+    method: 'POST',
   })
 }
 
@@ -1445,6 +1489,93 @@ export function addExerciseAlias(exerciseId: string, alias: string) {
   }>('/api/admin/ai-ops/aliases', {
     method: 'POST',
     body: JSON.stringify({ exercise_id: exerciseId, alias }),
+  })
+}
+
+export type EvalSuiteCase = {
+  code: string
+  suite: 'l1_single' | 'l1_thread' | 'l2_badcase' | string
+  file: string
+  title?: string
+  description: string
+  tags: string[]
+  dims: string[]
+  p0: boolean
+  question: string
+  turns: string[]
+  has_history: boolean
+  assert_count: number
+  asserts: EvalAssertion[]
+  last_run?: {
+    pass: boolean
+    latency_ms: number | null
+    score: number | null
+    ran_at: string | null
+  } | null
+}
+
+export type EvalRunSummary = {
+  passed: number
+  total: number
+  p50_ms: number | null
+  ran_at: string | null
+}
+
+export type EvalOverview = {
+  counts: {
+    pending_feedbacks: number
+    draft: number
+    reproduced: number
+    fixed: number
+    promoted: number
+    pending_misses: number
+    plan_gaps: number
+    l1_single: number
+    l1_thread: number
+    l2_badcase: number
+  }
+  suites: {
+    l1_single: EvalSuiteCase[]
+    l1_thread: EvalSuiteCase[]
+    l2_badcase: EvalSuiteCase[]
+  }
+  dimensions: Record<string, number>
+  latest_runs?: {
+    single?: EvalRunSummary
+    thread?: EvalRunSummary
+  }
+}
+
+export type SuiteRunResult = {
+  suite: string
+  code: string
+  pass: boolean
+  latency_ms: number | null
+  route?: string | null
+  branch?: string | null
+  answer: string
+  card_title?: string | null
+  turns: Array<{
+    turn: number
+    user: string
+    answer: string
+    route?: string | null
+    topic?: string | null
+    card_title?: string | null
+    card_items?: string[]
+  }>
+  error?: string | null
+  results: Array<{ pass?: boolean; reason?: string; metric?: string | null; type?: string; value?: string }>
+}
+
+export function fetchEvalOverview() {
+  return request<EvalOverview>('/api/admin/ai-ops/eval-overview')
+}
+
+export function runEvalSuiteCase(payload: { suite: string; code: string; file?: string }) {
+  return request<SuiteRunResult>('/api/admin/ai-ops/eval-suites/run-case', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   })
 }
 

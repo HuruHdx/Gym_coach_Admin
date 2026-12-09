@@ -781,6 +781,14 @@
   max-height: min(42dvh, 380px);
   background: #000;
 }
+.studio .video-box.purged {
+  background: transparent;
+}
+.studio .video-box .source-purged {
+  width: 100%;
+  background: var(--f-surface);
+  color: var(--f-text-2);
+}
 
 /* ───── 波形 / 时间轴 ───── */
 
@@ -1320,6 +1328,17 @@
   color: var(--f-text-3);
   font-size: 12px;
   line-height: 1.4;
+}
+.studio .purge-publish {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--f-text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.studio .purge-publish input {
+  margin-top: 2px;
 }
 .studio .foot-actions {
   display: flex;
@@ -3137,4 +3156,22 @@
   margin: 4px 0 0;
   font-size: 12px;
   line-height: 1.5;
+}
+.studio .mobile-hint {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--f-line);
+  border-radius: 8px;
+  background: var(--f-surface);
+  color: var(--f-text-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.studio .mobile-hint code {
+  color: var(--f-text);
+  font-size: 12px;
 }

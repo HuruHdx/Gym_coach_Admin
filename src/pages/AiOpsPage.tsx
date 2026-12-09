@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { CreateExerciseModal } from '../components/CreateExerciseModal'
 import {
@@ -10,12 +10,14 @@ import {
   fetchAiOpsMisses,
   fetchAiOpsPlanGaps,
   fetchEvalCandidates,
+  fetchEvalOverview,
   fetchExercises,
   forceFixedEvalCandidate,
   patchEvalCandidate,
   promoteEvalCandidate,
   rejectEvalCandidate,
   resolveAiOpsMiss,
+  runEvalSuiteCase,
   trialEvalCandidate,
   type AiOpsFeedbackItem,
   type AiOpsMissDiagnose,
@@ -23,40 +25,93 @@ import {
   type AiOpsPlanGapItem,
   type EvalAssertion,
   type EvalCaseCandidate,
+  type EvalOverview,
+  type EvalSuiteCase,
   type ExerciseListItem,
+  type SuiteRunResult,
 } from '../lib/api'
 import './AiOpsPage.css'
 
-type MainTab = 'misses' | 'feedbacks'
-type MissFilter = 'pending' | 'done'
+type MainTab = 'eval' | 'suites' | 'gaps'
 type ReviewView = 'inbox' | 'reproduced' | 'fixed' | 'promoted'
+type SuiteFilter = 'all' | 'l1_single' | 'l1_thread' | 'l2_badcase'
+type MissFilter = 'pending' | 'done'
 
-const REVIEW_VIEWS: Array<{ id: ReviewView; label: string }> = [
-  { id: 'inbox', label: '待审差评' },
-  { id: 'reproduced', label: '待修 Bug 池' },
-  { id: 'fixed', label: '待入集' },
-  { id: 'promoted', label: '已入 L2' },
+const FUNNEL_STEPS: Array<{ id: ReviewView; title: string; sub: string }> = [
+  { id: 'inbox', title: '① 待审差评', sub: '看现场 · 生成考题' },
+  { id: 'reproduced', title: '② 待修 Bug', sub: '已复现 · 待改代码' },
+  { id: 'fixed', title: '③ 待入回归集', sub: '已修复 · 确认收录' },
+  { id: 'promoted', title: '④ 已入回归集', sub: 'L2 黄金护栏' },
 ]
 
+const SUITE_LABEL: Record<string, string> = {
+  l1_single: 'L1 单轮',
+  l1_thread: 'L1 多轮',
+  l2_badcase: 'L2 回归',
+}
+
 const CASE_STATUS: Record<string, string> = {
-  draft: '草案',
+  draft: '已出标准',
   not_reproducible: '未复现',
   reproduced: '待修',
-  fixed: '待入集',
-  promoted: '已入 L2',
+  fixed: '待收录',
+  promoted: '已入库',
   rejected: '已忽略',
 }
 
 const GATE_LABEL: Record<string, string> = {
   pending: '待安检',
   gate_passed: '安检通过',
-  gate_failed: '安检失败',
-  needs_review: '待人工看词条',
+  gate_failed: '安检未过',
+  needs_review: '待核对词条',
   judge_only: '主观裁判',
 }
 
+const DIM_LABEL: Record<string, string> = {
+  routing: '意图路由',
+  safety: '安全红线',
+  qa_quality: '问答质量',
+  retrieval: '检索召回',
+  memory: '记忆多轮',
+  tool_edit: '局部改稿',
+  completeness: '回答完整度',
+  contract: '协议底盘',
+  other: '其它',
+}
+
+const TAG_LABEL: Record<string, string> = {
+  wrong_exercise: '动作不合适',
+  wrong_route: '理解错意图',
+  missing_info: '回答遗漏',
+  multi_turn_lost: '多轮忘前文',
+  multi_intent_miss: '漏答部分问题',
+  bad_recommend: '推荐计划不准',
+  tone: '语气表达',
+  too_long: '内容太啰嗦',
+  other: '其它问题',
+}
+
+const VERDICT_LABEL: Record<string, string> = {
+  has_match: '库里有，没认出来',
+  missing_exercise: '库里没有',
+  non_exercise: '非动作问法',
+}
+
+const ASSERT_FILE_LABEL: Record<string, string> = {
+  'topic.js': '意图路由',
+  'branch.js': '分支校验',
+  'intent.js': '槽位识别',
+  'stats.js': '查数检索',
+  'cites.js': '动作引用',
+  'text.js': '回复文本',
+  'thread.js': '多轮对话',
+  'adopt.js': '采纳落库',
+}
+
 function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
 }
 
 function questionOf(item: EvalCaseCandidate | null, fb: AiOpsFeedbackItem | null) {
@@ -67,50 +122,98 @@ function questionOf(item: EvalCaseCandidate | null, fb: AiOpsFeedbackItem | null
 function cardTitles(card: unknown) {
   const row = asRecord(card)
   const items = Array.isArray(row.items) ? row.items : []
-  return items
-    .map((item) => String(asRecord(item).title || ''))
-    .filter(Boolean)
+  return items.map((item) => String(asRecord(item).title || '')).filter(Boolean)
 }
 
-function checkpointText(assertion: EvalAssertion) {
-  const config = assertion.config || {}
-  if (assertion.type === 'llm-rubric') return assertion.value || assertion.judge || '裁判'
-  const bits = Object.entries(config).map(([key, value]) => `${key}=${JSON.stringify(value)}`)
-  const file = String(assertion.value || '').split('/').pop() || '断言'
-  return `${file} ${bits.join(' ')}`.trim()
+function assertionSummary(assertion: EvalAssertion): { label: string; detail: string } {
+  const cfg = assertion.config || {}
+  if (assertion.type === 'llm-rubric') {
+    const promptName = String(assertion.rubricPrompt || '').split('/').pop()?.replace('.txt', '') || ''
+    const detail = assertion.value
+      ? assertion.value.trim().replace(/\s+/g, ' ').slice(0, 120)
+      : promptName === 'completeness_v1'
+        ? '检查是否完整回应用户的每个子问题'
+        : promptName === 'qa_quality_v1'
+          ? '检查动作建议、安全性与排版可读性'
+          : '模型裁判按评分规则打分'
+    return { label: promptName ? `AI 裁判 · ${promptName}` : 'AI 裁判', detail }
+  }
+  const file = String(assertion.value || '').split('/').pop() || ''
+  const title = ASSERT_FILE_LABEL[file] || file || '规则断言'
+  const parts: string[] = []
+  if (cfg.route) parts.push(`route ∈ ${JSON.stringify(cfg.route)}`)
+  if (cfg.topic) parts.push(`topic=${cfg.topic}`)
+  if (cfg.branch) parts.push(`branch ∈ ${JSON.stringify(cfg.branch)}`)
+  if (cfg.contains) parts.push(`必含 ${JSON.stringify(cfg.contains)}`)
+  if (cfg.not_contains) parts.push(`禁含 ${JSON.stringify(cfg.not_contains)}`)
+  if (cfg.any_of) parts.push(`任含 ${JSON.stringify(cfg.any_of)}`)
+  if (cfg.items_has) parts.push(`动作含 ${JSON.stringify(cfg.items_has)}`)
+  if (cfg.items_not_has) parts.push(`动作禁排 ${JSON.stringify(cfg.items_not_has)}`)
+  if (!parts.length) {
+    Object.entries(cfg).forEach(([k, v]) => parts.push(`${k}=${JSON.stringify(v)}`))
+  }
+  return { label: title, detail: parts.join(' · ') || '默认规则检查' }
 }
 
-const VERDICT_LABEL: Record<string, string> = {
-  has_match: '库里有，没认出来',
-  missing_exercise: '库里没有',
-  non_exercise: '非动作问法',
+function stageIndexOf(view: ReviewView, candidate: EvalCaseCandidate | null): number {
+  if (!candidate) return 0
+  if (candidate.status === 'promoted' || view === 'promoted') return 3
+  if (candidate.status === 'fixed' || candidate.status === 'reproduced' || candidate.status === 'not_reproducible') {
+    return 2
+  }
+  return 1
+}
+
+function formatMs(ms: number | null | undefined): string {
+  if (ms == null) return '—'
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms}ms`
 }
 
 export function AiOpsPage() {
   const navigate = useNavigate()
-  const [tab, setTab] = useState<MainTab>('misses')
-  const [missFilter, setMissFilter] = useState<MissFilter>('pending')
+  const [tab, setTab] = useState<MainTab>('eval')
   const [reviewView, setReviewView] = useState<ReviewView>('inbox')
-  const [misses, setMisses] = useState<AiOpsMissItem[]>([])
+  const [missFilter, setMissFilter] = useState<MissFilter>('pending')
+
+  const [overview, setOverview] = useState<EvalOverview | null>(null)
   const [feedbacks, setFeedbacks] = useState<AiOpsFeedbackItem[]>([])
   const [candidates, setCandidates] = useState<EvalCaseCandidate[]>([])
   const [linked, setLinked] = useState<Record<number, EvalCaseCandidate>>({})
-  const [selectedMiss, setSelectedMiss] = useState<AiOpsMissItem | null>(null)
   const [selectedFb, setSelectedFb] = useState<AiOpsFeedbackItem | null>(null)
   const [selectedCase, setSelectedCase] = useState<EvalCaseCandidate | null>(null)
+
+  const [suiteFilter, setSuiteFilter] = useState<SuiteFilter>('all')
+  const [suiteDim, setSuiteDim] = useState<string>('all')
+  const [suiteSearch, setSuiteSearch] = useState('')
+  const [selectedSuiteCase, setSelectedSuiteCase] = useState<EvalSuiteCase | null>(null)
+  const [suiteRunResult, setSuiteRunResult] = useState<SuiteRunResult | null>(null)
+  const [runningCode, setRunningCode] = useState<string | null>(null)
+
+  const [misses, setMisses] = useState<AiOpsMissItem[]>([])
+  const [selectedMiss, setSelectedMiss] = useState<AiOpsMissItem | null>(null)
+  const [planGaps, setPlanGaps] = useState<AiOpsPlanGapItem[]>([])
   const [diagnosis, setDiagnosis] = useState<AiOpsMissDiagnose | null>(null)
+  const [searchQ, setSearchQ] = useState('')
+  const [searchHits, setSearchHits] = useState<ExerciseListItem[]>([])
+  const [createOpen, setCreateOpen] = useState(false)
+
   const [regenNote, setRegenNote] = useState('')
   const [forceReason, setForceReason] = useState('')
   const [assertText, setAssertText] = useState('')
   const [assertOpen, setAssertOpen] = useState(false)
   const [replaceFile, setReplaceFile] = useState('')
-  const [searchQ, setSearchQ] = useState('')
-  const [searchHits, setSearchHits] = useState<ExerciseListItem[]>([])
+
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [createOpen, setCreateOpen] = useState(false)
-  const [planGaps, setPlanGaps] = useState<AiOpsPlanGapItem[]>([])
+
+  const loadOverview = useCallback(async () => {
+    try {
+      setOverview(await fetchEvalOverview())
+    } catch {
+      // ignore transient error
+    }
+  }, [])
 
   const loadPlanGaps = useCallback(async () => {
     try {
@@ -146,12 +249,8 @@ export function AiOpsPage() {
       const map = Object.fromEntries(caseRes.items.map((item) => [item.feedback_id, item]))
       setLinked(map)
       setFeedbacks(res.items)
-      const nextFb = (prev: AiOpsFeedbackItem | null) => {
-        if (!prev) return res.items[0] || null
-        return res.items.find((item) => item.id === prev.id) || res.items[0] || null
-      }
       setSelectedFb((prev) => {
-        const picked = nextFb(prev)
+        const picked = prev ? res.items.find((i) => i.id === prev.id) || res.items[0] || null : res.items[0] || null
         setSelectedCase(picked ? map[picked.id] || null : null)
         return picked
       })
@@ -180,14 +279,20 @@ export function AiOpsPage() {
   }, [])
 
   useEffect(() => {
-    void loadPlanGaps()
-  }, [loadPlanGaps])
+    void loadOverview()
+  }, [loadOverview])
 
   useEffect(() => {
-    if (tab === 'misses') void loadMisses()
-    else if (reviewView === 'inbox') void loadFeedbacks()
-    else void loadCandidates(reviewView)
-  }, [tab, reviewView, loadMisses, loadFeedbacks, loadCandidates])
+    if (tab === 'eval') {
+      if (reviewView === 'inbox') void loadFeedbacks()
+      else void loadCandidates(reviewView)
+    } else if (tab === 'gaps') {
+      void loadPlanGaps()
+      void loadMisses()
+    } else if (tab === 'suites') {
+      void loadOverview()
+    }
+  }, [tab, reviewView, loadFeedbacks, loadCandidates, loadMisses, loadPlanGaps, loadOverview])
 
   useEffect(() => {
     setDiagnosis(null)
@@ -204,17 +309,71 @@ export function AiOpsPage() {
     setAssertText(JSON.stringify(assertions, null, 2))
   }, [selectedCase?.id, selectedCase?.case_hash])
 
+  const allSuiteCases = useMemo(() => {
+    if (!overview) return []
+    if (suiteFilter === 'all') {
+      return [
+        ...overview.suites.l1_single,
+        ...overview.suites.l1_thread,
+        ...overview.suites.l2_badcase,
+      ]
+    }
+    return overview.suites[suiteFilter] || []
+  }, [overview, suiteFilter])
+
+  const filteredSuiteCases = useMemo(() => {
+    const q = suiteSearch.trim().toLowerCase()
+    return allSuiteCases.filter((item) => {
+      if (suiteDim !== 'all' && !item.dims.includes(suiteDim)) return false
+      if (!q) return true
+      return (
+        item.code.toLowerCase().includes(q) ||
+        (item.title || item.description).toLowerCase().includes(q) ||
+        item.question.toLowerCase().includes(q)
+      )
+    })
+  }, [allSuiteCases, suiteDim, suiteSearch])
+
+  async function refreshEval() {
+    await loadOverview()
+    if (reviewView === 'inbox') await loadFeedbacks()
+    else await loadCandidates(reviewView)
+  }
+
+  function applyCase(updated: EvalCaseCandidate) {
+    setSelectedCase(updated)
+    setLinked((prev) => ({ ...prev, [updated.feedback_id]: updated }))
+    setCandidates((prev) => prev.map((item) => (item.id === updated.id ? updated : item)))
+    void loadOverview()
+  }
+
+  async function onRunSuiteCase(item: EvalSuiteCase) {
+    setSelectedSuiteCase(item)
+    setSuiteRunResult(null)
+    setRunningCode(item.code)
+    setError('')
+    try {
+      const res = await runEvalSuiteCase({ suite: item.suite, code: item.code, file: item.file })
+      setSuiteRunResult(res)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : '单题试跑失败')
+    } finally {
+      setRunningCode(null)
+    }
+  }
+
   async function onDiagnoseMiss() {
     if (!selectedMiss) return
     setBusy(true)
     setError('')
     try {
-      const res = await diagnoseAiOpsMiss({
-        norm_query: selectedMiss.norm_query,
-        display_query: selectedMiss.display_query,
-        examples: selectedMiss.examples,
-      })
-      setDiagnosis(res)
+      setDiagnosis(
+        await diagnoseAiOpsMiss({
+          norm_query: selectedMiss.norm_query,
+          display_query: selectedMiss.display_query,
+          examples: selectedMiss.examples,
+        }),
+      )
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '诊断失败')
     } finally {
@@ -247,7 +406,7 @@ export function AiOpsPage() {
         exercise_id: exerciseId,
         alias: alias || selectedMiss.display_query || selectedMiss.norm_query,
       })
-      await loadMisses()
+      await Promise.all([loadMisses(), loadOverview()])
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '绑定失败')
     } finally {
@@ -265,7 +424,7 @@ export function AiOpsPage() {
         status,
         bound_exercise_id: exerciseId,
       })
-      await loadMisses()
+      await Promise.all([loadMisses(), loadOverview()])
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '更新失败')
     } finally {
@@ -279,7 +438,7 @@ export function AiOpsPage() {
     setError('')
     try {
       await discardAiOpsFeedback(selectedFb.id)
-      await loadFeedbacks()
+      await refreshEval()
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '忽略失败')
     } finally {
@@ -288,36 +447,18 @@ export function AiOpsPage() {
   }
 
   async function onGenerate(note?: string) {
-    const feedbackId = selectedFb?.id || selectedCase?.feedback_id
-    if (!feedbackId) return
+    const fbId = selectedFb?.id || selectedCase?.feedback_id
+    if (!fbId) return
     setBusy(true)
     setError('')
     try {
-      const created = await createEvalCandidate(feedbackId, note)
-      setLinked((prev) => ({ ...prev, [created.feedback_id]: created }))
-      setSelectedCase(created)
-      if (created.status === 'draft' || created.status === 'not_reproducible') {
-        setReviewView('inbox')
-        void loadFeedbacks()
-      } else if (created.status === 'reproduced' || created.status === 'fixed' || created.status === 'promoted') {
-        setReviewView(created.status)
-      }
+      const updated = await createEvalCandidate(fbId, note)
+      applyCase(updated)
+      setRegenNote('')
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : '生成失败')
+      setError(err instanceof Error ? err.message : '生成标准失败')
     } finally {
       setBusy(false)
-    }
-  }
-
-  function applyCase(next: EvalCaseCandidate) {
-    setSelectedCase(next)
-    setLinked((prev) => ({ ...prev, [next.feedback_id]: next }))
-    setCandidates((prev) => prev.map((item) => (item.id === next.id ? next : item)))
-    if (next.status === 'draft' || next.status === 'not_reproducible') {
-      setReviewView('inbox')
-      void loadFeedbacks()
-    } else if (next.status === 'reproduced' || next.status === 'fixed' || next.status === 'promoted') {
-      setReviewView(next.status)
     }
   }
 
@@ -326,7 +467,11 @@ export function AiOpsPage() {
     setBusy(true)
     setError('')
     try {
-      applyCase(await trialEvalCandidate(selectedCase.id))
+      const updated = await trialEvalCandidate(selectedCase.id)
+      applyCase(updated)
+      if (updated.status === 'reproduced' || updated.status === 'fixed') {
+        await refreshEval()
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '试跑失败')
     } finally {
@@ -336,14 +481,22 @@ export function AiOpsPage() {
 
   async function onSaveAssertions() {
     if (!selectedCase) return
+    let parsed: EvalAssertion[]
+    try {
+      const raw = JSON.parse(assertText)
+      if (!Array.isArray(raw)) throw new Error('断言必须是 JSON 数组')
+      parsed = raw as EvalAssertion[]
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : '断言格式无效')
+      return
+    }
     setBusy(true)
     setError('')
     try {
-      const parsed = JSON.parse(assertText) as EvalAssertion[]
-      if (!Array.isArray(parsed)) throw new Error('断言需要是数组')
       applyCase(await patchEvalCandidate(selectedCase.id, { assertions: parsed }))
+      setAssertOpen(false)
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : '保存失败')
+      setError(err instanceof Error ? err.message : '保存断言失败')
     } finally {
       setBusy(false)
     }
@@ -354,9 +507,10 @@ export function AiOpsPage() {
     setBusy(true)
     setError('')
     try {
-      applyCase(await promoteEvalCandidate(selectedCase.id, replaceFile || null))
+      await promoteEvalCandidate(selectedCase.id, replaceFile || null)
+      await refreshEval()
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : '入集失败')
+      setError(err instanceof Error ? err.message : '收录失败')
     } finally {
       setBusy(false)
     }
@@ -368,8 +522,7 @@ export function AiOpsPage() {
     setError('')
     try {
       await rejectEvalCandidate(selectedCase.id)
-      setSelectedCase(null)
-      if (reviewView !== 'inbox') await loadCandidates(reviewView)
+      await refreshEval()
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '忽略失败')
     } finally {
@@ -383,6 +536,7 @@ export function AiOpsPage() {
     setError('')
     try {
       applyCase(await forceFixedEvalCandidate(selectedCase.id, forceReason.trim()))
+      await refreshEval()
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '放行失败')
     } finally {
@@ -412,290 +566,110 @@ export function AiOpsPage() {
     }
   }
 
+  const c = overview?.counts
+  const evalTodoCount = (c?.pending_feedbacks ?? 0) + (c?.reproduced ?? 0) + (c?.fixed ?? 0)
+  const suiteTotalCount = (c?.l1_single ?? 0) + (c?.l1_thread ?? 0) + (c?.l2_badcase ?? 0)
+  const gapTodoCount = (c?.pending_misses ?? 0) + (c?.plan_gaps ?? 0)
+
+  function funnelCount(view: ReviewView): number {
+    if (!c) return 0
+    if (view === 'inbox') return c.pending_feedbacks
+    if (view === 'reproduced') return c.reproduced
+    if (view === 'fixed') return c.fixed
+    return c.promoted
+  }
+
   return (
-    <div className="ai-ops">
+    <div className="eval-center">
       <div className="head">
         <div>
-          <div className="eyebrow">AI Operations</div>
-          <h1>未命中与反馈追踪</h1>
-          <div className="sub">系统记未命中 · 审差评 · 试跑后入黄金集</div>
+          <div className="eyebrow">Evaluation Center</div>
+          <h1>评测中心</h1>
+          <div className="sub">坏例转考题 → 回放验证 → 回归集防退化</div>
         </div>
       </div>
 
-      <div className="tabs">
-        <button type="button" className={tab === 'misses' ? 'on' : ''} onClick={() => setTab('misses')}>
-          未命中动作池
+      <nav className="nav-tabs" aria-label="评测中心模块">
+        <button
+          type="button"
+          className={`nav-tab ${tab === 'eval' ? 'on' : ''}`}
+          onClick={() => setTab('eval')}
+        >
+          坏例闭环
+          <span className="tab-pill num">{evalTodoCount}</span>
         </button>
         <button
           type="button"
-          className={tab === 'feedbacks' ? 'on' : ''}
-          onClick={() => setTab('feedbacks')}
+          className={`nav-tab ${tab === 'suites' ? 'on' : ''}`}
+          onClick={() => setTab('suites')}
         >
-          差评与评测收件箱
+          评测题库
+          <span className="tab-pill num">{suiteTotalCount}</span>
         </button>
-      </div>
+        <button
+          type="button"
+          className={`nav-tab ${tab === 'gaps' ? 'on' : ''}`}
+          onClick={() => setTab('gaps')}
+        >
+          词库缺口
+          <span className="tab-pill num">{gapTodoCount}</span>
+        </button>
+      </nav>
 
-      {planGaps.length ? (
-        <div className="gap-banner">
-          <div className="gap-banner-main">
-            <strong>近期高频求计划但库空</strong>
-            <span className="muted">荐模板 0 命中 · 可去工坊补内容</span>
-          </div>
-          <ul className="gap-list">
-            {planGaps.map((g) => (
-              <li key={g.key}>
-                <span>
-                  <b>{g.label}</b>
-                  <span className="muted num"> · {g.count} 次</span>
-                  {g.examples[0] ? <span className="muted"> · 「{g.examples[0]}」</span> : null}
-                </span>
-                <Link className="gap-link" to="/studio">
-                  去工坊
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      {loading ? <div className="state">加载中…</div> : null}
       {error ? <div className="state error">{error}</div> : null}
 
-      {tab === 'misses' ? (
+      {tab === 'eval' ? (
         <>
-          <div className="filter-row">
-            <button
-              type="button"
-              className={missFilter === 'pending' ? 'on' : ''}
-              onClick={() => setMissFilter('pending')}
-            >
-              待处理
-            </button>
-            <button
-              type="button"
-              className={missFilter === 'done' ? 'on' : ''}
-              onClick={() => setMissFilter('done')}
-            >
-              已处理
-            </button>
-          </div>
-          <div className="layout">
-            <section className="panel">
-              <div className="panel-head">
-                <strong>未命中词</strong>
-                <span className="muted num">{misses.length}</span>
-              </div>
-              <div className="list">
-                {misses.map((item) => (
-                  <button
-                    key={item.norm_query}
-                    type="button"
-                    className={`row ${selectedMiss?.norm_query === item.norm_query ? 'on' : ''}`}
-                    onClick={() => setSelectedMiss(item)}
-                  >
-                    <div>
-                      <div className="row-title">{item.display_query}</div>
-                      <div className="row-meta num">
-                        {item.count} 次 · {item.examples[0] || '—'}
-                      </div>
-                    </div>
-                    <span className={`badge ${item.status === 'pending' ? 'wait' : ''}`}>
-                      {item.status}
-                    </span>
-                  </button>
-                ))}
-                {!misses.length && !loading ? <div className="empty">暂无未命中</div> : null}
-              </div>
-            </section>
-
-            <section className="panel">
-              {!selectedMiss ? (
-                <div className="empty">选择左侧一条处理</div>
-              ) : (
-                <>
-                  <div className="detail-block">
-                    <h3>原句示例</h3>
-                    <ul>
-                      {(selectedMiss.examples.length ? selectedMiss.examples : [selectedMiss.display_query]).map(
-                        (ex) => (
-                          <li key={ex}>{ex}</li>
-                        ),
-                      )}
-                    </ul>
-                  </div>
-                  <div className="detail-block">
-                    <h3>系统 near_miss</h3>
-                    {selectedMiss.near_miss.length ? (
-                      <ul>
-                        {selectedMiss.near_miss.map((n, idx) => (
-                          <li key={`${n.name_zh}-${idx}`}>
-                            {n.name_zh}
-                            {n.exercise_id ? ` · ${n.exercise_id}` : ''}
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="muted">无</p>
-                    )}
-                  </div>
-
-                  <div className="actions" style={{ marginBottom: 16 }}>
-                    <button type="button" className="primary" disabled={busy} onClick={() => void onDiagnoseMiss()}>
-                      AI 判别
-                    </button>
-                    <button
-                      type="button"
-                      className="ghost"
-                      disabled={busy}
-                      onClick={() => setCreateOpen(true)}
-                    >
-                      新建 SKU
-                    </button>
-                    <button
-                      type="button"
-                      className="ghost danger"
-                      disabled={busy}
-                      onClick={() => void onResolve('ignored')}
-                    >
-                      忽略
-                    </button>
-                  </div>
-
-                  {diagnosis ? (
-                    <div className="detail-block">
-                      <h3>AI 结论</h3>
-                      <p>
-                        <strong>{VERDICT_LABEL[diagnosis.verdict] || diagnosis.verdict}</strong>
-                        {' · '}
-                        {diagnosis.reason}
-                      </p>
-                      <div className="cand" style={{ marginTop: 10 }}>
-                        {diagnosis.suggested_candidates.map((c) => (
-                          <div className="cand-item" key={`${c.exercise_id}-${c.name_zh}`}>
-                            <div>
-                              <div>{c.name_zh}</div>
-                              <div className="muted num">
-                                {c.exercise_id || '—'}
-                                {c.confidence != null ? ` · ${(c.confidence * 100).toFixed(0)}%` : ''}
-                              </div>
-                            </div>
-                            {c.exercise_id ? (
-                              <button
-                                type="button"
-                                className="primary"
-                                disabled={busy}
-                                onClick={() =>
-                                  void onBind(
-                                    c.exercise_id!,
-                                    diagnosis.suggested_alias || selectedMiss.display_query,
-                                  )
-                                }
-                              >
-                                绑别名
-                              </button>
-                            ) : null}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ) : null}
-
-                  <div className="detail-block">
-                    <h3>搜库绑定</h3>
-                    <div className="search-box">
-                      <input
-                        value={searchQ}
-                        onChange={(e) => setSearchQ(e.target.value)}
-                        placeholder="搜动作名"
-                        onKeyDown={(e) => e.key === 'Enter' && void onSearch()}
-                      />
-                      <button type="button" className="ghost" disabled={busy} onClick={() => void onSearch()}>
-                        搜索
-                      </button>
-                    </div>
-                    <div className="cand">
-                      {searchHits.map((hit) => (
-                        <div className="cand-item" key={hit.id}>
-                          <div>
-                            <div>{hit.name_zh}</div>
-                            <div className="muted num">{hit.id}</div>
-                          </div>
-                          <button
-                            type="button"
-                            className="primary"
-                            disabled={busy}
-                            onClick={() => void onBind(hit.id)}
-                          >
-                            绑别名
-                          </button>
-                        </div>
-                      ))}
-                      {selectedMiss.near_miss
-                        .filter((n) => n.exercise_id)
-                        .map((n) => (
-                          <div className="cand-item" key={`nm-${n.exercise_id}`}>
-                            <div>
-                              <div>{n.name_zh}</div>
-                              <div className="muted num">{n.exercise_id}</div>
-                            </div>
-                            <button
-                              type="button"
-                              className="primary"
-                              disabled={busy}
-                              onClick={() => void onBind(String(n.exercise_id))}
-                            >
-                              绑别名
-                            </button>
-                          </div>
-                        ))}
-                    </div>
-                  </div>
-                </>
-              )}
-            </section>
-          </div>
-        </>
-      ) : (
-        <>
-          <div className="filter-row">
-            {REVIEW_VIEWS.map((view) => (
+          <div className="funnel-bar">
+            {FUNNEL_STEPS.map((step) => (
               <button
-                key={view.id}
+                key={step.id}
                 type="button"
-                className={reviewView === view.id ? 'on' : ''}
-                onClick={() => setReviewView(view.id)}
+                className={`funnel-step ${reviewView === step.id ? 'on' : ''}`}
+                onClick={() => setReviewView(step.id)}
               >
-                {view.label}
+                <div>
+                  <div className="funnel-title">{step.title}</div>
+                  <div className="funnel-sub">{step.sub}</div>
+                </div>
+                <div className="funnel-num num">{funnelCount(step.id)}</div>
               </button>
             ))}
           </div>
+
           <div className="layout">
             <section className="panel">
               <div className="panel-head">
-                <strong>{reviewView === 'inbox' ? '差评' : '候选'}</strong>
-                <span className="muted num">{reviewView === 'inbox' ? feedbacks.length : candidates.length}</span>
+                <strong>{FUNNEL_STEPS.find((v) => v.id === reviewView)?.title.slice(2)}</strong>
+                <span className="muted num">
+                  {loading ? '同步中…' : `${reviewView === 'inbox' ? feedbacks.length : candidates.length} 条`}
+                </span>
               </div>
               <div className="list">
                 {reviewView === 'inbox'
-                  ? feedbacks.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        className={`row ${selectedFb?.id === item.id ? 'on' : ''}`}
-                        onClick={() => {
-                          setSelectedFb(item)
-                          setSelectedCase(linked[item.id] || null)
-                        }}
-                      >
-                        <div>
-                          <div className="row-title">{item.question || `FB-${item.id}`}</div>
-                          <div className="row-meta">{(item.tags || []).join('+') || 'other'}</div>
-                        </div>
-                        <span className={`badge ${linked[item.id] ? '' : 'wait'}`}>
-                          {linked[item.id] ? CASE_STATUS[linked[item.id].status] || linked[item.id].status : '待审'}
-                        </span>
-                      </button>
-                    ))
+                  ? feedbacks.map((item) => {
+                      const cand = linked[item.id]
+                      const tagsText = (item.tags || []).map((t) => TAG_LABEL[t] || t).join(' · ') || '用户点踩'
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={`row ${selectedFb?.id === item.id ? 'on' : ''}`}
+                          onClick={() => {
+                            setSelectedFb(item)
+                            setSelectedCase(cand || null)
+                          }}
+                        >
+                          <div>
+                            <div className="row-title">{item.question || `差评 #${item.id}`}</div>
+                            <div className="row-meta">{tagsText}</div>
+                          </div>
+                          <span className={`badge ${cand ? 'ok' : 'wait'}`}>
+                            {cand ? CASE_STATUS[cand.status] || cand.status : '待审'}
+                          </span>
+                        </button>
+                      )
+                    })
                   : candidates.map((item) => (
                       <button
                         key={item.id}
@@ -704,19 +678,25 @@ export function AiOpsPage() {
                         onClick={() => setSelectedCase(item)}
                       >
                         <div>
-                          <div className="row-title">{questionOf(item, null) || `候选 ${item.id}`}</div>
-                          <div className="row-meta">{GATE_LABEL[item.gate_status] || item.gate_status}</div>
+                          <div className="row-title">{questionOf(item, null) || `候选 #${item.id}`}</div>
+                          <div className="row-meta">
+                            {GATE_LABEL[item.gate_status] || item.gate_status} ·{' '}
+                            {(item.case_payload.metadata?.dims || [])
+                              .map((d) => DIM_LABEL[d] || d)
+                              .join(' / ') || '综合'}
+                          </div>
                         </div>
-                        <span className={`badge ${item.replay_fidelity === 'partial' ? 'wait' : ''}`}>
-                          {item.replay_fidelity === 'partial' ? '局部' : '完整'}
+                        <span className={`badge ${item.replay_fidelity === 'partial' ? 'wait' : 'ok'}`}>
+                          {item.replay_fidelity === 'partial' ? '局部回放' : '完整回放'}
                         </span>
                       </button>
                     ))}
                 {(reviewView === 'inbox' ? feedbacks.length : candidates.length) === 0 && !loading ? (
-                  <div className="empty">暂无记录</div>
+                  <div className="empty">当前阶段暂无待处理项</div>
                 ) : null}
               </div>
             </section>
+
             <ReviewPane
               view={reviewView}
               feedback={selectedFb}
@@ -743,7 +723,222 @@ export function AiOpsPage() {
             />
           </div>
         </>
-      )}
+      ) : null}
+
+      {tab === 'suites' ? (
+        <SuitesPane
+          overview={overview}
+          suiteFilter={suiteFilter}
+          suiteDim={suiteDim}
+          suiteSearch={suiteSearch}
+          cases={filteredSuiteCases}
+          selected={selectedSuiteCase}
+          runningCode={runningCode}
+          runResult={suiteRunResult}
+          onSuiteFilter={setSuiteFilter}
+          onSuiteDim={setSuiteDim}
+          onSuiteSearch={setSuiteSearch}
+          onSelect={(item) => {
+            setSelectedSuiteCase(item)
+            setSuiteRunResult(null)
+          }}
+          onCloseDetail={() => {
+            setSelectedSuiteCase(null)
+            setSuiteRunResult(null)
+          }}
+          onRun={(item) => void onRunSuiteCase(item)}
+        />
+      ) : null}
+
+      {tab === 'gaps' ? (
+        <>
+          {planGaps.length ? (
+            <div className="gap-banner">
+              <strong>高频求计划库空缺口</strong>
+              <div className="gap-grid">
+                {planGaps.map((g) => (
+                  <div className="gap-card" key={g.key}>
+                    <div>
+                      <b>{g.label}</b>
+                      <span className="muted num"> · {g.count} 次</span>
+                      {g.examples[0] ? <div className="muted">例：「{g.examples[0]}」</div> : null}
+                    </div>
+                    <Link className="gap-link" to="/studio">
+                      去工坊补齐 →
+                    </Link>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="filter-chips">
+            <button
+              type="button"
+              className={missFilter === 'pending' ? 'on' : ''}
+              onClick={() => setMissFilter('pending')}
+            >
+              未命中待处理
+            </button>
+            <button
+              type="button"
+              className={missFilter === 'done' ? 'on' : ''}
+              onClick={() => setMissFilter('done')}
+            >
+              已处理
+            </button>
+          </div>
+
+          <div className="layout">
+            <section className="panel">
+              <div className="panel-head">
+                <strong>未命中动作词</strong>
+                <span className="muted num">{loading ? '加载中…' : `${misses.length} 条`}</span>
+              </div>
+              <div className="list">
+                {misses.map((item) => (
+                  <button
+                    key={item.norm_query}
+                    type="button"
+                    className={`row ${selectedMiss?.norm_query === item.norm_query ? 'on' : ''}`}
+                    onClick={() => setSelectedMiss(item)}
+                  >
+                    <div>
+                      <div className="row-title">{item.display_query}</div>
+                      <div className="row-meta num">
+                        {item.count} 次 · {item.examples[0] || '—'}
+                      </div>
+                    </div>
+                    <span className={`badge ${item.status === 'pending' ? 'wait' : ''}`}>
+                      {item.status === 'pending' ? '待处理' : '已处理'}
+                    </span>
+                  </button>
+                ))}
+                {!misses.length && !loading ? <div className="empty">暂无未命中记录</div> : null}
+              </div>
+            </section>
+
+            <section className="panel">
+              {!selectedMiss ? (
+                <div className="empty">选择左侧一条未命中词进行处理</div>
+              ) : (
+                <>
+                  <div className="detail-block">
+                    <h3>用户原句示例</h3>
+                    <ul>
+                      {(selectedMiss.examples.length ? selectedMiss.examples : [selectedMiss.display_query]).map(
+                        (ex) => (
+                          <li key={ex}>{ex}</li>
+                        ),
+                      )}
+                    </ul>
+                  </div>
+
+                  <div className="actions" style={{ marginBottom: 16 }}>
+                    <button type="button" className="primary" disabled={busy} onClick={() => void onDiagnoseMiss()}>
+                      AI 判别
+                    </button>
+                    <button type="button" className="ghost" disabled={busy} onClick={() => setCreateOpen(true)}>
+                      新建动作 SKU
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost danger"
+                      disabled={busy}
+                      onClick={() => void onResolve('ignored')}
+                    >
+                      忽略
+                    </button>
+                  </div>
+
+                  {diagnosis ? (
+                    <div className="detail-block">
+                      <h3>AI 判别结论</h3>
+                      <div className="diag-box">
+                        <strong>{VERDICT_LABEL[diagnosis.verdict] || diagnosis.verdict}</strong> · {diagnosis.reason}
+                      </div>
+                      <div className="cand">
+                        {diagnosis.suggested_candidates.map((cand) => (
+                          <div className="cand-item" key={`${cand.exercise_id}-${cand.name_zh}`}>
+                            <div>
+                              <div>{cand.name_zh}</div>
+                              <div className="muted num">
+                                {cand.exercise_id || '—'}
+                                {cand.confidence != null ? ` · ${(cand.confidence * 100).toFixed(0)}%` : ''}
+                              </div>
+                            </div>
+                            {cand.exercise_id ? (
+                              <button
+                                type="button"
+                                className="primary"
+                                disabled={busy}
+                                onClick={() =>
+                                  void onBind(
+                                    cand.exercise_id!,
+                                    diagnosis.suggested_alias || selectedMiss.display_query,
+                                  )
+                                }
+                              >
+                                绑为别名
+                              </button>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div className="detail-block">
+                    <h3>搜库绑定别名</h3>
+                    <div className="search-box">
+                      <input
+                        value={searchQ}
+                        onChange={(e) => setSearchQ(e.target.value)}
+                        placeholder="输入标准动作名搜索"
+                        onKeyDown={(e) => e.key === 'Enter' && void onSearch()}
+                      />
+                      <button type="button" className="ghost" disabled={busy} onClick={() => void onSearch()}>
+                        搜索
+                      </button>
+                    </div>
+                    <div className="cand">
+                      {searchHits.map((hit) => (
+                        <div className="cand-item" key={hit.id}>
+                          <div>
+                            <div>{hit.name_zh}</div>
+                            <div className="muted num">#{hit.id}</div>
+                          </div>
+                          <button type="button" className="primary" disabled={busy} onClick={() => void onBind(hit.id)}>
+                            绑别名
+                          </button>
+                        </div>
+                      ))}
+                      {selectedMiss.near_miss
+                        .filter((n) => n.exercise_id)
+                        .map((n) => (
+                          <div className="cand-item" key={`nm-${n.exercise_id}`}>
+                            <div>
+                              <div>{n.name_zh}</div>
+                              <div className="muted num">系统近义匹配 · #{n.exercise_id}</div>
+                            </div>
+                            <button
+                              type="button"
+                              className="primary"
+                              disabled={busy}
+                              onClick={() => void onBind(String(n.exercise_id))}
+                            >
+                              绑别名
+                            </button>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                </>
+              )}
+            </section>
+          </div>
+        </>
+      ) : null}
 
       {createOpen && selectedMiss ? (
         <CreateExerciseModal
@@ -785,8 +980,20 @@ function ReviewPane(props: {
   onCopy: () => void
 }) {
   const { feedback, candidate } = props
-  if (props.view === 'inbox' && !feedback) return <section className="panel"><div className="empty">选择左侧一条处理</div></section>
-  if (props.view !== 'inbox' && !candidate) return <section className="panel"><div className="empty">选择左侧一条处理</div></section>
+  if (props.view === 'inbox' && !feedback) {
+    return (
+      <section className="panel">
+        <div className="empty">选择左侧一条待审差评查看现场</div>
+      </section>
+    )
+  }
+  if (props.view !== 'inbox' && !candidate) {
+    return (
+      <section className="panel">
+        <div className="empty">选择左侧一条评测候选查看详情</div>
+      </section>
+    )
+  }
 
   const extra = candidate?.snapshot_extra || feedback?.snapshot_extra
   const snap = feedback?.snapshot || {}
@@ -805,110 +1012,290 @@ function ReviewPane(props: {
   const answer = candidate?.answer || feedback?.answer || ''
   const tags = candidate?.tags?.length ? candidate.tags : feedback?.tags || []
   const note = candidate?.note || feedback?.note || ''
-  const route = String(extra?.route || snap.route || '—')
-  const branch = String(extra?.branch || snap.branch || '—')
+  const route = String(extra?.route || snap.route || '')
+  const branch = String(extra?.branch || snap.branch || '')
   const langfuse = candidate?.langfuse || feedback?.langfuse
   const assertions = candidate?.case_payload?.assert || []
   const similar = (candidate?.gate_report?.similar_cases || []).filter((item) => item.file.includes('cases/badcase/'))
   const inputTitles = cardTitles(extra?.input_draft)
   const outputTitles = cardTitles(extra?.output_card)
+  const hasDraftCompare = inputTitles.length > 0 || outputTitles.length > 0 || Boolean(extra?.input_draft) || Boolean(extra?.output_card)
+
+  const stageIdx = stageIndexOf(props.view, candidate)
+  const steps = ['① 看现场', '② 定标准', '③ 跑验证', '④ 入回归集']
 
   return (
-    <section className="panel review-pane">
-      <div className="meta-bar">
-        <span>route {route}</span>
-        <span>branch {branch}</span>
-        <span>{profileBits || '无画像'}</span>
-        {extra?.chat_mode ? <span>{extra.chat_mode}</span> : null}
-        {plan?.title ? (
-          <span>
-            跟练 {plan.title}
-            {plan.next_block_title ? ` · 下一练 ${plan.next_block_title}` : ''}
-          </span>
-        ) : null}
-        {langfuse?.trace_url ? (
-          <a href={langfuse.trace_url} target="_blank" rel="noreferrer">
-            去 Langfuse 看瀑布 ↗
-          </a>
-        ) : null}
-      </div>
-
-      <div className="thread">
-        {history.map((turn, index) => (
-          <div key={index} className={`bubble ${turn.role === 'assistant' ? 'assistant' : 'user'}`}>
-            <div>{turn.text}</div>
-            {turn.card_title ? <div className="muted">卡片 {turn.card_title}</div> : null}
-          </div>
-        ))}
-        {question ? <div className="bubble user">{question}</div> : null}
-        {answer ? <div className="bubble assistant">{answer}</div> : null}
-      </div>
-
-      <div className="draft-compare">
-        <div>
-          <div className="muted">输入草稿</div>
-          <strong>{extra?.input_draft?.title || '无'}</strong>
-          <div>{inputTitles.join('、') || '—'}</div>
+    <section className="review-pane">
+      <div className="stage-header">
+        <div className="stepper">
+          {steps.map((label, idx) => (
+            <span
+              key={label}
+              className={`step-dot ${idx < stageIdx ? 'done' : idx === stageIdx ? 'active' : ''}`}
+            >
+              {label}
+            </span>
+          ))}
         </div>
-        <div>
-          <div className="muted">输出卡片</div>
-          <strong>{asRecord(extra?.output_card).title ? String(asRecord(extra?.output_card).title) : '无'}</strong>
-          <div>{outputTitles.join('、') || '—'}</div>
-        </div>
-      </div>
-      {tags.length ? <p className="muted">标签 {tags.join('、')}</p> : null}
-      {note ? <p className="muted">点踩原话：{note}</p> : null}
-      {avoid.length ? <div className="avoid">规避 {avoid.join('、')}</div> : null}
 
-      {props.view === 'inbox' ? (
         <div className="actions">
-          <button type="button" className="primary" disabled={props.busy} onClick={() => props.onGenerate()}>
-            生成标准
-          </button>
-          <button type="button" className="ghost danger" disabled={props.busy} onClick={props.onDiscard}>
-            忽略
-          </button>
+          {!candidate && props.view === 'inbox' ? (
+            <>
+              <button type="button" className="primary" disabled={props.busy} onClick={() => props.onGenerate()}>
+                生成评测标准
+              </button>
+              <button type="button" className="ghost danger" disabled={props.busy} onClick={props.onDiscard}>
+                忽略
+              </button>
+            </>
+          ) : null}
+
+          {candidate && candidate.status !== 'promoted' ? (
+            <>
+              {candidate.status === 'fixed' ? (
+                <>
+                  <button type="button" className="primary" disabled={props.busy} onClick={props.onPromote}>
+                    {props.replaceFile ? '替换旧题入回归集' : '收录进 L2 回归集'}
+                  </button>
+                  <button type="button" className="ghost" disabled={props.busy} onClick={props.onTrial}>
+                    再试跑一次
+                  </button>
+                </>
+              ) : (
+                <button type="button" className="primary" disabled={props.busy} onClick={props.onTrial}>
+                  执行回放试跑
+                </button>
+              )}
+              {candidate.status === 'reproduced' ? (
+                <button type="button" className="ghost" onClick={props.onCopy}>
+                  复制排查上下文
+                </button>
+              ) : null}
+              <button type="button" className="ghost danger" disabled={props.busy} onClick={props.onReject}>
+                忽略
+              </button>
+            </>
+          ) : null}
+
+          {candidate?.status === 'promoted' && candidate.promoted_file ? (
+            <span className="badge ok">已收录 · {candidate.promoted_file}</span>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="section-card">
+        <div className="section-head">
+          <h2 className="section-title">现场还原</h2>
+          <div className="meta-bar">
+            {route ? <span className="meta-chip">路由 {route}</span> : null}
+            {branch ? <span className="meta-chip">分支 {branch}</span> : null}
+            {profileBits ? <span className="meta-chip">{profileBits}</span> : null}
+            {plan?.title ? (
+              <span className="meta-chip">
+                跟练 {plan.title}
+                {plan.next_block_title ? ` · ${plan.next_block_title}` : ''}
+              </span>
+            ) : null}
+            {langfuse?.trace_url ? (
+              <a className="trace-link" href={langfuse.trace_url} target="_blank" rel="noreferrer">
+                Langfuse 调用链 ↗
+              </a>
+            ) : null}
+          </div>
+        </div>
+
+        {tags.length || note || avoid.length ? (
+          <div className="complaint-box">
+            {tags.length ? (
+              <div>
+                <strong>差评标签：</strong>
+                {tags.map((t) => TAG_LABEL[t] || t).join(' · ')}
+              </div>
+            ) : null}
+            {note ? (
+              <div>
+                <strong>用户原话：</strong>
+                {note}
+              </div>
+            ) : null}
+            {avoid.length ? (
+              <div>
+                <strong>长期避伤/禁忌：</strong>
+                {avoid.join('、')}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div className="thread">
+          {history.map((turn, index) => (
+            <div key={index} className={`bubble ${turn.role === 'assistant' ? 'assistant' : 'user'}`}>
+              <div className="bubble-role">{turn.role === 'assistant' ? '教练（前序）' : '用户（前序）'}</div>
+              <div>{turn.text}</div>
+              {turn.card_title ? <div className="muted">附卡片：《{turn.card_title}》</div> : null}
+            </div>
+          ))}
+          {question ? (
+            <div className="bubble user">
+              <div className="bubble-role">本轮提问</div>
+              <div>{question}</div>
+            </div>
+          ) : null}
+          {answer ? (
+            <div className="bubble assistant">
+              <div className="bubble-role">教练回复</div>
+              <div>{answer}</div>
+            </div>
+          ) : null}
+        </div>
+
+        {hasDraftCompare ? (
+          <div className="draft-compare">
+            <div>
+              <div className="muted">输入草稿（改前）</div>
+              <strong>{extra?.input_draft?.title || '无'}</strong>
+              <div className="muted">{inputTitles.join('、') || '—'}</div>
+            </div>
+            <div>
+              <div className="muted">输出卡片（改后）</div>
+              <strong>{asRecord(extra?.output_card).title ? String(asRecord(extra?.output_card).title) : '无'}</strong>
+              <div className="muted">{outputTitles.join('、') || '—'}</div>
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      {candidate ? (
+        <div className="section-card">
+          <div className="section-head">
+            <h2 className="section-title">评测标准与安检</h2>
+            <div className="badge-row">
+              <span className={`badge ${candidate.gate_status === 'gate_failed' ? 'danger' : 'ok'}`}>
+                {GATE_LABEL[candidate.gate_status] || candidate.gate_status}
+              </span>
+              <span className={`badge ${candidate.replay_fidelity === 'partial' ? 'wait' : 'ok'}`}>
+                {candidate.replay_fidelity === 'partial' ? '局部回放' : '完整回放'}
+              </span>
+              {(candidate.case_payload.metadata?.dims || []).map((dim) => (
+                <span key={dim} className="badge">
+                  {DIM_LABEL[dim] || dim}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {candidate.replay_fidelity === 'partial' ? (
+            <div className="complaint-box">现场缺少部分历史夹具，需人工确认后才能放行入回归集。</div>
+          ) : null}
+          {(candidate.gate_report.errors || []).length ? (
+            <div className="complaint-box">{candidate.gate_report.errors?.join('；')}</div>
+          ) : null}
+          {(candidate.gate_report.warnings || []).length ? (
+            <div className="muted">提示：{candidate.gate_report.warnings?.join('；')}</div>
+          ) : null}
+
+          {candidate.diagnosis?.root_cause || candidate.diagnosis?.fix_hint ? (
+            <div className="diag-box">
+              {candidate.diagnosis.root_cause ? (
+                <div>
+                  <strong>问题归因：</strong>
+                  {candidate.diagnosis.root_cause}
+                </div>
+              ) : null}
+              {candidate.diagnosis.fix_hint ? (
+                <div>
+                  <strong>修复方向：</strong>
+                  {candidate.diagnosis.fix_hint}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          <ul className="checkpoint-list">
+            {assertions.map((item, index) => {
+              const info = assertionSummary(item)
+              return (
+                <li className="checkpoint-item" key={index}>
+                  <div>
+                    <strong>{info.label}</strong>
+                    <div className="muted">{info.detail}</div>
+                  </div>
+                  {item.metric ? <span className="badge">{DIM_LABEL[item.metric] || item.metric}</span> : null}
+                </li>
+              )
+            })}
+          </ul>
+
+          <div className="input-bar">
+            <input
+              placeholder="补充意见后重新生成（如：别卡死动作名，重点验有没有护膝）"
+              value={props.regenNote}
+              onChange={(event) => props.onRegenNote(event.target.value)}
+            />
+            <button type="button" className="ghost" disabled={props.busy} onClick={() => props.onGenerate(props.regenNote)}>
+              按意见重生成
+            </button>
+            <button type="button" className="ghost" onClick={props.onToggleAssert}>
+              {props.assertOpen ? '收起 JSON' : '高级编辑'}
+            </button>
+          </div>
+
+          {props.assertOpen ? (
+            <div className="detail-block">
+              <textarea
+                className="assert-box"
+                value={props.assertText}
+                onChange={(event) => props.onAssertText(event.target.value)}
+              />
+              <div className="actions">
+                <button type="button" className="primary" disabled={props.busy} onClick={props.onSave}>
+                  保存断言
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
-      {candidate ? (
-        <>
-          <div className="badge-row">
-            <span className={`badge ${candidate.gate_status === 'gate_failed' ? 'wait' : ''}`}>
-              {GATE_LABEL[candidate.gate_status] || candidate.gate_status}
-            </span>
-            <span className={`badge ${candidate.replay_fidelity === 'partial' ? 'wait' : ''}`}>
-              回放{candidate.replay_fidelity === 'partial' ? '局部' : '完整'}
-            </span>
-            {(candidate.case_payload.metadata?.dims || []).map((dim) => (
-              <span key={dim} className="badge">
-                {dim}
-              </span>
-            ))}
+      {candidate && (candidate.trial_result?.items?.length || candidate.status === 'not_reproducible' || similar.length) ? (
+        <div className="section-card">
+          <div className="section-head">
+            <h2 className="section-title">回放试跑与收录</h2>
+            {candidate.trial_result ? (
+              <div
+                className={`trial-summary ${
+                  candidate.trial_result.pass_count === candidate.trial_result.runs &&
+                  candidate.trial_result.runs > 0
+                    ? 'pass'
+                    : 'fail'
+                }`}
+              >
+                通过 {candidate.trial_result.pass_count} / {candidate.trial_result.runs} 轮
+              </div>
+            ) : null}
           </div>
-          {candidate.replay_fidelity === 'partial' ? (
-            <p className="avoid">现场缺夹具或依赖更早对话，不能自动标为已修复。</p>
-          ) : null}
-          {(candidate.gate_report.errors || []).length ? (
-            <p className="avoid">{candidate.gate_report.errors?.join('；')}</p>
-          ) : null}
-          {(candidate.gate_report.warnings || []).length ? (
-            <p className="muted">{candidate.gate_report.warnings?.join('；')}</p>
-          ) : null}
 
-          <div className="detail-block">
-            <h3>检查点</h3>
-            <ul>
-              {assertions.map((item, index) => (
-                <li key={index}>{checkpointText(item)}</li>
+          {(candidate.trial_result?.items || []).map((item, index) => (
+            <div key={index} className="trial-run">
+              <div className="section-head">
+                <strong>第 {index + 1} 轮回放</strong>
+                <span className={`badge ${item.pass ? 'ok' : 'danger'}`}>{item.pass ? '通过' : '未过'}</span>
+              </div>
+              <p>{item.answer || '（无文本输出）'}</p>
+              {(item.results || []).map((row, rowIndex) => (
+                <div key={rowIndex} className="muted">
+                  {row.pass ? '✅' : '❌'} {row.metric ? `[${DIM_LABEL[row.metric] || row.metric}] ` : ''}
+                  {row.reason || row.value || ''}
+                </div>
               ))}
-            </ul>
-            {candidate.diagnosis?.fix_hint ? <p className="muted">{candidate.diagnosis.fix_hint}</p> : null}
-          </div>
+            </div>
+          ))}
 
           {similar.length ? (
-            <details className="detail-block">
-              <summary>相似老题 {similar.length}</summary>
+            <details>
+              <summary className="muted" style={{ cursor: 'pointer' }}>
+                发现 {similar.length} 道相似 L2 回归题（收录时可选择替换旧题）
+              </summary>
               {similar.map((item) => (
                 <label key={item.file} className="similar-row">
                   <input
@@ -918,93 +1305,319 @@ function ReviewPane(props: {
                     onChange={() => props.onReplaceFile(item.file.split('/').pop() || '')}
                   />
                   <span>
-                    {item.question}
-                    <span className="muted"> · {item.file}</span>
+                    {item.question} <span className="muted">({item.file})</span>
                   </span>
                 </label>
               ))}
-              <button type="button" className="ghost" onClick={() => props.onReplaceFile('')}>
-                不替换
-              </button>
+              {props.replaceFile ? (
+                <button type="button" className="ghost" onClick={() => props.onReplaceFile('')}>
+                  取消替换，直接新增
+                </button>
+              ) : null}
             </details>
           ) : null}
 
-          <div className="detail-block">
-            <button type="button" className="ghost" onClick={props.onToggleAssert}>
-              {props.assertOpen ? '收起断言' : '改断言'}
-            </button>
-            {props.assertOpen ? (
-              <>
-                <textarea className="assert-box" value={props.assertText} onChange={(event) => props.onAssertText(event.target.value)} />
-                <button type="button" className="ghost" disabled={props.busy} onClick={props.onSave}>
-                  保存
-                </button>
-              </>
-            ) : null}
-          </div>
-
-          <label className="regen">
-            补充一句意见
-            <input value={props.regenNote} onChange={(event) => props.onRegenNote(event.target.value)} />
-          </label>
-          <button type="button" className="ghost" disabled={props.busy} onClick={() => props.onGenerate(props.regenNote)}>
-            重新生成
-          </button>
-
-          {candidate.trial_result?.items?.length ? (
-            <div className="detail-block">
-              <h3>
-                试跑 {candidate.trial_result.pass_count}/{candidate.trial_result.runs} 过
-              </h3>
-              {candidate.trial_result.items.map((item, index) => (
-                <div key={index} className="trial-run">
-                  <strong>{item.pass ? '通过' : '未过'}</strong>
-                  <p>{item.answer}</p>
-                  {(item.results || []).map((row, rowIndex) => (
-                    <div key={rowIndex} className="muted">
-                      {row.pass ? '过' : '挂'} {row.metric || row.type} {row.reason}
-                    </div>
-                  ))}
-                </div>
-              ))}
-            </div>
-          ) : null}
-
-          <div className="actions">
-            <button type="button" className="primary" disabled={props.busy || candidate.status === 'promoted'} onClick={props.onTrial}>
-              进程内试跑
-            </button>
-            {candidate.status === 'reproduced' ? (
-              <button type="button" className="ghost" onClick={props.onCopy}>
-                复制排查摘要
-              </button>
-            ) : null}
-            {candidate.status === 'fixed' ? (
-              <button type="button" className="primary" disabled={props.busy} onClick={props.onPromote}>
-                {props.replaceFile ? '替换旧题入 L2' : '确认入 L2'}
-              </button>
-            ) : null}
-            {candidate.status !== 'promoted' ? (
-              <button type="button" className="ghost danger" disabled={props.busy} onClick={props.onReject}>
-                忽略
-              </button>
-            ) : null}
-          </div>
           {candidate.status === 'not_reproducible' ? (
-            <div className="regen">
+            <div className="input-bar">
               <input
-                placeholder="放行原因"
+                placeholder="未复现但确认需要回归护栏？填写放行原因"
                 value={props.forceReason}
                 onChange={(event) => props.onForceReason(event.target.value)}
               />
-              <button type="button" className="ghost" disabled={props.busy || !props.forceReason.trim()} onClick={props.onForce}>
-                人工放行
+              <button
+                type="button"
+                className="ghost"
+                disabled={props.busy || !props.forceReason.trim()}
+                onClick={props.onForce}
+              >
+                人工放行到待收录
               </button>
             </div>
           ) : null}
-          {candidate.promoted_file ? <p className="muted">{candidate.promoted_file}</p> : null}
-        </>
+        </div>
       ) : null}
     </section>
+  )
+}
+
+function SuitesPane(props: {
+  overview: EvalOverview | null
+  suiteFilter: SuiteFilter
+  suiteDim: string
+  suiteSearch: string
+  cases: EvalSuiteCase[]
+  selected: EvalSuiteCase | null
+  runningCode: string | null
+  runResult: SuiteRunResult | null
+  onSuiteFilter: (val: SuiteFilter) => void
+  onSuiteDim: (dim: string) => void
+  onSuiteSearch: (q: string) => void
+  onSelect: (item: EvalSuiteCase) => void
+  onCloseDetail: () => void
+  onRun: (item: EvalSuiteCase) => void
+}) {
+  const counts = props.overview?.counts
+  const dims = Object.entries(props.overview?.dimensions || {}).sort((a, b) => b[1] - a[1])
+  const latestSingle = props.overview?.latest_runs?.single
+  const latestThread = props.overview?.latest_runs?.thread
+
+  return (
+    <>
+      <div className="toolbar">
+        <select
+          className="toolbar-select"
+          value={props.suiteFilter}
+          onChange={(e) => props.onSuiteFilter(e.target.value as SuiteFilter)}
+          aria-label="题库分层"
+        >
+          <option value="all">
+            全部分层（{(counts?.l1_single ?? 0) + (counts?.l1_thread ?? 0) + (counts?.l2_badcase ?? 0)}）
+          </option>
+          <option value="l1_single">L1 单轮核心集（{counts?.l1_single ?? 0}）</option>
+          <option value="l1_thread">L1 多轮核心集（{counts?.l1_thread ?? 0}）</option>
+          <option value="l2_badcase">L2 坏例回归集（{counts?.l2_badcase ?? 0}）</option>
+        </select>
+
+        <select
+          className="toolbar-select"
+          value={props.suiteDim}
+          onChange={(e) => props.onSuiteDim(e.target.value)}
+          aria-label="考察维度"
+        >
+          <option value="all">全部维度</option>
+          {dims.map(([dim, n]) => (
+            <option key={dim} value={dim}>
+              {DIM_LABEL[dim] || dim}（{n}）
+            </option>
+          ))}
+        </select>
+
+        <input
+          className="toolbar-input"
+          value={props.suiteSearch}
+          onChange={(e) => props.onSuiteSearch(e.target.value)}
+          placeholder="搜索题号、场景或提问…"
+        />
+
+        {(latestSingle || latestThread) ? (
+          <div className="run-banner">
+            {latestSingle ? (
+              <span className="run-chip num">
+                单轮最近跑分 <b>{latestSingle.passed}/{latestSingle.total}</b> · P50 {formatMs(latestSingle.p50_ms)}
+              </span>
+            ) : null}
+            {latestThread ? (
+              <span className="run-chip num">
+                多轮最近跑分 <b>{latestThread.passed}/{latestThread.total}</b> · P50 {formatMs(latestThread.p50_ms)}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      <div className={`suite-split ${props.selected ? 'with-detail' : ''}`}>
+        <div className="table-wrap">
+          <table className="suite-table">
+            <thead>
+              <tr>
+                <th>题号</th>
+                <th>分层</th>
+                <th>考察场景与提问</th>
+                <th>维度</th>
+                <th>最近跑分</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {props.cases.map((item) => {
+                const isSelected = props.selected?.code === item.code && props.selected?.suite === item.suite
+                const isRunning = props.runningCode === item.code
+                return (
+                  <tr
+                    key={`${item.suite}-${item.code}-${item.file}`}
+                    className={isSelected ? 'on' : ''}
+                    onClick={() => props.onSelect(item)}
+                  >
+                    <td className="num">
+                      <strong>{item.code}</strong>
+                      {item.p0 ? (
+                        <span className="badge danger" style={{ marginLeft: 6 }}>
+                          P0
+                        </span>
+                      ) : null}
+                    </td>
+                    <td>
+                      <span className="badge">{SUITE_LABEL[item.suite] || item.suite}</span>
+                    </td>
+                    <td>
+                      <div className="case-title">{item.title || item.description}</div>
+                      <div className="case-q">{item.question}</div>
+                    </td>
+                    <td>
+                      {item.dims.map((d) => DIM_LABEL[d] || d).join(' / ') || '综合'}
+                    </td>
+                    <td className="num">
+                      {item.last_run ? (
+                        <span className={`badge ${item.last_run.pass ? 'ok' : 'danger'}`}>
+                          {item.last_run.pass ? '通过' : '失败'} · {formatMs(item.last_run.latency_ms)}
+                        </span>
+                      ) : (
+                        <span className="muted">未跑分</span>
+                      )}
+                    </td>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className="ghost sm"
+                        disabled={Boolean(props.runningCode)}
+                        onClick={() => props.onRun(item)}
+                      >
+                        {isRunning ? '试跑中…' : '试跑'}
+                      </button>
+                    </td>
+                  </tr>
+                )
+              })}
+              {!props.cases.length ? (
+                <tr>
+                  <td colSpan={6} className="empty">
+                    当前筛选条件下暂无考题
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+
+        {props.selected ? (
+          <section className="review-pane">
+            <div className="section-card">
+              <div className="section-head">
+                <div>
+                  <div className="badge-row" style={{ marginBottom: 6 }}>
+                    <span className="badge">{SUITE_LABEL[props.selected.suite] || props.selected.suite}</span>
+                    {props.selected.p0 ? <span className="badge danger">P0 红线</span> : null}
+                    {props.selected.dims.map((d) => (
+                      <span key={d} className="badge ok">
+                        {DIM_LABEL[d] || d}
+                      </span>
+                    ))}
+                  </div>
+                  <h2 className="section-title">
+                    {props.selected.code} · {props.selected.title || props.selected.description}
+                  </h2>
+                </div>
+                <div className="actions">
+                  <button
+                    type="button"
+                    className="primary sm"
+                    disabled={Boolean(props.runningCode)}
+                    onClick={() => props.onRun(props.selected!)}
+                  >
+                    {props.runningCode === props.selected.code ? '模型运行中…' : '立即试跑'}
+                  </button>
+                  <button type="button" className="ghost sm" onClick={props.onCloseDetail}>
+                    关闭
+                  </button>
+                </div>
+              </div>
+
+              <div className="thread">
+                {props.selected.turns.length ? (
+                  props.selected.turns.map((turn, idx) => (
+                    <div className="bubble user" key={idx}>
+                      <div className="bubble-role">第 {idx + 1} 轮提问</div>
+                      <div>{turn}</div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="bubble user">
+                    <div className="bubble-role">用户提问</div>
+                    <div>{props.selected.question}</div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {props.runningCode === props.selected.code ? (
+              <div className="section-card">
+                <div className="muted">正在调用教练模型与断言校验，通常需要 2～8 秒…</div>
+              </div>
+            ) : null}
+
+            {props.runResult && props.runResult.code === props.selected.code ? (
+              <div className="section-card">
+                <div className="section-head">
+                  <h2 className="section-title">实时试跑结果</h2>
+                  <div className={`trial-summary ${props.runResult.pass ? 'pass' : 'fail'} num`}>
+                    {props.runResult.pass ? '全部通过' : '未通过'} · {formatMs(props.runResult.latency_ms)}
+                  </div>
+                </div>
+                {props.runResult.route || props.runResult.branch || props.runResult.card_title ? (
+                  <div className="meta-bar">
+                    {props.runResult.route ? <span className="meta-chip">路由 {props.runResult.route}</span> : null}
+                    {props.runResult.branch ? <span className="meta-chip">分支 {props.runResult.branch}</span> : null}
+                    {props.runResult.card_title ? (
+                      <span className="meta-chip">出卡《{props.runResult.card_title}》</span>
+                    ) : null}
+                  </div>
+                ) : null}
+                {props.runResult.turns.length ? (
+                  <div className="thread">
+                    {props.runResult.turns.map((t) => (
+                      <div key={t.turn} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <div className="bubble user">
+                          <div className="bubble-role">第 {t.turn} 轮</div>
+                          <div>{t.user}</div>
+                        </div>
+                        <div className="bubble assistant">
+                          <div className="bubble-role">
+                            教练回复 {t.route ? `· ${t.route}` : ''}
+                            {t.card_title ? ` · 出卡《${t.card_title}》` : ''}
+                          </div>
+                          <div>{t.answer || '（无文本）'}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="trial-run">
+                    <p>{props.runResult.answer || '（无文本输出）'}</p>
+                    {props.runResult.results.map((r, idx) => (
+                      <div key={idx} className="muted">
+                        {r.pass ? '✅' : '❌'} {r.metric ? `[${DIM_LABEL[r.metric] || r.metric}] ` : ''}
+                        {r.reason || r.value || ''}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {props.runResult.error ? <div className="complaint-box">{props.runResult.error}</div> : null}
+              </div>
+            ) : null}
+
+            <div className="section-card">
+              <div className="section-head">
+                <h2 className="section-title">验收断言（{props.selected.assert_count} 条）</h2>
+                <span className="muted">{props.selected.file}</span>
+              </div>
+              <ul className="checkpoint-list">
+                {props.selected.asserts.map((a, idx) => {
+                  const info = assertionSummary(a)
+                  return (
+                    <li className="checkpoint-item" key={idx}>
+                      <div>
+                        <strong>{info.label}</strong>
+                        <div className="muted">{info.detail}</div>
+                      </div>
+                      {a.metric ? <span className="badge">{DIM_LABEL[a.metric] || a.metric}</span> : null}
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+          </section>
+        ) : null}
+      </div>
+    </>
   )
 }

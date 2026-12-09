@@ -58,12 +58,20 @@ export function DashboardPage() {
           <button
             type="button"
             className="stat"
-            onClick={() => navigate('/exercises?coach_core=true&has_demo=false')}
+            onClick={() => navigate('/exercises?scope=active&coach_core=true')}
           >
             <div className="stat-label">H5 精选主力</div>
             <div className="stat-value num">{t.coach_core.toLocaleString()}</div>
-            <div className={`stat-meta ${(t.core_missing_demo ?? 0) > 0 ? 'alert' : ''}`}>
-              {t.core_with_demo ?? 0} 有示范 · 缺 {t.core_missing_demo ?? 0} 个 →
+            <div className="stat-meta">
+              有图 <span className="num">{(t.core_with_media ?? 0).toLocaleString()}</span>
+              （缺图{' '}
+              <span className={`num ${(t.core_missing_media ?? 0) > 0 ? 'soft-miss' : ''}`}>
+                {(t.core_missing_media ?? 0).toLocaleString()}
+              </span>
+              ）· 动态示范 <span className="num">{(t.core_with_demo ?? 0).toLocaleString()}</span>
+            </div>
+            <div className="stat-meta">
+              H5 可见池 <span className="num">{(t.active_catalog_count ?? 0).toLocaleString()}</span> 个
             </div>
           </button>
           <button type="button" className="stat" onClick={() => navigate('/plans')}>
@@ -75,8 +83,8 @@ export function DashboardPage() {
                 : '全部已配齐示范'}
             </div>
           </button>
-          <button type="button" className="stat" onClick={() => navigate('/ai-ops')}>
-            <div className="stat-label">用户未命中与差评</div>
+          <button type="button" className="stat" onClick={() => navigate('/eval')}>
+            <div className="stat-label">评测中心待办</div>
             <div className="stat-value num">
               {((t.pending_misses ?? 0) + (t.pending_feedbacks ?? 0)).toLocaleString()}
             </div>
@@ -85,7 +93,7 @@ export function DashboardPage() {
                 (t.pending_misses ?? 0) + (t.pending_feedbacks ?? 0) > 0 ? 'alert' : ''
               }`}
             >
-              {t.pending_misses ?? 0} 未命中 · {t.pending_feedbacks ?? 0} 差评待看 →
+              {t.pending_feedbacks ?? 0} 差评 · {t.pending_misses ?? 0} 未命中待看 →
             </div>
           </button>
           <button type="button" className="stat" onClick={() => navigate('/studio')}>
@@ -106,7 +114,7 @@ export function DashboardPage() {
                 <div className="panel-title">
                   H5 高优待补动作 <span className="panel-note">优先补「计划引用多 + 主力缺示范」</span>
                 </div>
-                <Link className="link-btn" to="/exercises?coach_core=true&has_demo=false">
+                <Link className="link-btn" to="/exercises?scope=active&coach_core=true&has_demo=false">
                   看全部缺示范 →
                 </Link>
               </div>
@@ -238,7 +246,9 @@ export function DashboardPage() {
                       type="button"
                       className="matrix-name"
                       onClick={() =>
-                        navigate(`/exercises?muscle=${encodeURIComponent(row.muscle)}&coach_core=true`)
+                        navigate(
+                          `/exercises?scope=active&coach_core=true&muscle=${encodeURIComponent(row.muscle)}`,
+                        )
                       }
                     >
                       {row.muscle}
@@ -256,7 +266,7 @@ export function DashboardPage() {
                           className={heatClass(pct)}
                           onClick={() =>
                             navigate(
-                              `/exercises?muscle=${encodeURIComponent(row.muscle)}&coach_core=true`,
+                              `/exercises?scope=active&coach_core=true&muscle=${encodeURIComponent(row.muscle)}`,
                             )
                           }
                         >

@@ -439,6 +439,12 @@
   color: var(--accent-text);
 }
 
+.ex-list .media-pill.wait {
+  border-color: transparent;
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
 .ex-list .sub-region-strip {
   display: flex;
   flex-wrap: wrap;
