@@ -8,6 +8,8 @@ import {
   fetchAdminPlanDetail,
   fetchExercises,
   mediaSrc,
+  mergePlanBlocks,
+  reorderPlanExercises,
   updateAdminPlan,
   updatePlanBlock,
   updatePlanExercise,
@@ -54,6 +56,10 @@ type MetaForm = {
   sort_order: number
 }
 
+type MediaPreview =
+  | { kind: 'demo'; url: string }
+  | { kind: 'highlight'; url: string }
+
 function toMeta(plan: AdminPlanDetail): MetaForm {
   return {
     title: plan.title || '',
@@ -80,8 +86,43 @@ function looksLikeImageUrl(raw: string) {
   return /^https?:\/\//i.test(v)
 }
 
+function isLikelyImageMedia(url: string) {
+  return /\.(jpe?g|png|webp|gif|avif|bmp|svg)(\?|#|$)/i.test(url)
+}
+
 function toggleTag(list: string[], tag: string) {
   return list.includes(tag) ? list.filter((x) => x !== tag) : [...list, tag]
+}
+
+function sortedExercises(list: AdminPlanExercise[]) {
+  return [...list].sort((a, b) => a.order_index - b.order_index || a.id - b.id)
+}
+
+function splitByWarmup(list: AdminPlanExercise[]) {
+  const ordered = sortedExercises(list)
+  return {
+    warmups: ordered.filter((ex) => ex.role === 'warmup'),
+    mains: ordered.filter((ex) => ex.role !== 'warmup'),
+  }
+}
+
+function patchLocalExercise(
+  plan: AdminPlanDetail,
+  blockId: number,
+  exId: number,
+  patch: Partial<AdminPlanExercise>,
+): AdminPlanDetail {
+  return {
+    ...plan,
+    blocks: plan.blocks.map((b) =>
+      b.id !== blockId
+        ? b
+        : {
+            ...b,
+            exercises: b.exercises.map((row) => (row.id === exId ? { ...row, ...patch } : row)),
+          },
+    ),
+  }
 }
 
 export function PlanDetailPage() {
@@ -98,9 +139,11 @@ export function PlanDetailPage() {
   const [saving, setSaving] = useState(false)
   const [coverUrlDraft, setCoverUrlDraft] = useState('')
   const [blockCoverUrlDraft, setBlockCoverUrlDraft] = useState('')
+  const [mergeTargetId, setMergeTargetId] = useState<number | ''>('')
   const [pickerQ, setPickerQ] = useState('')
   const [pickerHits, setPickerHits] = useState<ExerciseListItem[]>([])
   const [pickerForExId, setPickerForExId] = useState<number | null>(null)
+  const [mediaPreview, setMediaPreview] = useState<MediaPreview | null>(null)
 
   async function reload(selectBlockId?: number | null) {
     const detail = await fetchAdminPlanDetail(id)
@@ -152,8 +195,15 @@ export function PlanDetailPage() {
     return plan.blocks.find((b) => b.id === activeBlockId) || null
   }, [plan, activeBlockId])
 
+  const isFixed = plan?.template_type === 'fixed'
+  const mergeCandidates = useMemo(() => {
+    if (!plan || !activeBlock) return []
+    return plan.blocks.filter((b) => b.id !== activeBlock.id)
+  }, [plan, activeBlock])
+
   useEffect(() => {
     setBlockCoverUrlDraft(activeBlock?.cover_url || '')
+    setMergeTargetId('')
   }, [activeBlock?.id, activeBlock?.cover_url])
 
   useEffect(() => {
@@ -352,6 +402,32 @@ export function PlanDetailPage() {
     }
   }
 
+  async function mergeActiveBlock() {
+    if (!plan || !activeBlock || mergeTargetId === '') return
+    const target = plan.blocks.find((b) => b.id === mergeTargetId)
+    if (!target) return
+    if (
+      !window.confirm(
+        `将「${activeBlock.title}」全部动作并入「${target.title}」，并删除空板块「${activeBlock.title}」？`,
+      )
+    ) {
+      return
+    }
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      await mergePlanBlocks(plan.id, activeBlock.id, target.id)
+      await reload(target.id)
+      setMergeTargetId('')
+      setNotice(`已合并到「${target.title}」`)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : '合并板块失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   async function addExercise() {
     if (!activeBlock || !plan) return
     setSaving(true)
@@ -385,6 +461,58 @@ export function PlanDetailPage() {
     }
   }
 
+  async function commitExerciseOrder(nextIds: number[]) {
+    if (!activeBlock) return
+    setSaving(true)
+    setError('')
+    try {
+      await reorderPlanExercises(activeBlock.id, nextIds)
+      await reload(activeBlock.id)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : '调序失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function moveExerciseInSegment(
+    segment: 'warmup' | 'main' | 'all',
+    exId: number,
+    dir: -1 | 1,
+  ) {
+    if (!activeBlock) return
+    if (segment === 'all') {
+      const ordered = sortedExercises(activeBlock.exercises)
+      const idx = ordered.findIndex((row) => row.id === exId)
+      const swap = ordered[idx + dir]
+      if (idx < 0 || !swap) return
+      const next = [...ordered]
+      next[idx] = swap
+      next[idx + dir] = ordered[idx]
+      await commitExerciseOrder(next.map((row) => row.id))
+      return
+    }
+
+    const { warmups, mains } = splitByWarmup(activeBlock.exercises)
+    const list = segment === 'warmup' ? warmups : mains
+    const idx = list.findIndex((row) => row.id === exId)
+    const swap = list[idx + dir]
+    if (idx < 0 || !swap) return
+    const nextSeg = [...list]
+    nextSeg[idx] = swap
+    nextSeg[idx + dir] = list[idx]
+    const nextIds =
+      segment === 'warmup'
+        ? [...nextSeg.map((row) => row.id), ...mains.map((row) => row.id)]
+        : [...warmups.map((row) => row.id), ...nextSeg.map((row) => row.id)]
+    await commitExerciseOrder(nextIds)
+  }
+
+  async function toggleExerciseRole(ex: AdminPlanExercise) {
+    const nextRole = ex.role === 'warmup' ? 'main' : 'warmup'
+    await patchExercise(ex, { role: nextRole })
+  }
+
   async function removeExercise(ex: AdminPlanExercise) {
     if (!window.confirm('删除这一行动作？')) return
     setSaving(true)
@@ -408,6 +536,28 @@ export function PlanDetailPage() {
     setPickerHits([])
   }
 
+  function openDemoPreview(ex: AdminPlanExercise) {
+    const url = mediaSrc(ex.demo_url)
+    if (!url) return
+    setMediaPreview({ kind: 'demo', url })
+  }
+
+  function openHighlightPreview(ex: AdminPlanExercise) {
+    const url = mediaSrc(ex.highlight_url)
+    if (!url) return
+    setMediaPreview({ kind: 'highlight', url })
+  }
+
+  function openThumbPreview(ex: AdminPlanExercise) {
+    if (ex.demo_url) {
+      openDemoPreview(ex)
+      return
+    }
+    if (ex.highlight_url) {
+      openHighlightPreview(ex)
+    }
+  }
+
   if (loading) return <div className="plan-detail state">加载计划…</div>
   if (error && !plan) {
     return (
@@ -420,6 +570,294 @@ export function PlanDetailPage() {
   if (!plan || !meta) return null
 
   const cover = mediaSrc(plan.cover_url)
+  const warmupRows = activeBlock ? splitByWarmup(activeBlock.exercises).warmups : []
+  const mainRows = activeBlock ? splitByWarmup(activeBlock.exercises).mains : []
+
+  function renderNameCell(ex: AdminPlanExercise) {
+    const thumb = mediaSrc(ex.thumb_url)
+    const canPreviewThumb = !!(ex.demo_url || ex.highlight_url)
+    return (
+      <div className="ex-name">
+        {thumb ? (
+          canPreviewThumb ? (
+            <button
+              type="button"
+              className="ex-thumb-btn"
+              title="预览视频"
+              onClick={() => openThumbPreview(ex)}
+            >
+              <img src={thumb} alt="" />
+            </button>
+          ) : (
+            <img src={thumb} alt="" />
+          )
+        ) : (
+          <span className="ph" />
+        )}
+        <div>
+          <div className="ex-name-row">
+            <strong>{ex.exercise_name || '（空槽位）'}</strong>
+            {ex.demo_url ? (
+              <button
+                type="button"
+                className="media-badge demo"
+                onClick={() => openDemoPreview(ex)}
+              >
+                示范
+              </button>
+            ) : null}
+            {ex.highlight_url ? (
+              <button
+                type="button"
+                className="media-badge highlight"
+                onClick={() => openHighlightPreview(ex)}
+              >
+                教学
+              </button>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              setPickerForExId(ex.id)
+              setPickerQ(ex.exercise_name || '')
+            }}
+          >
+            选 SKU / 改
+          </button>
+          {pickerForExId === ex.id ? (
+            <div className="picker">
+              <input
+                value={pickerQ}
+                onChange={(e) => setPickerQ(e.target.value)}
+                placeholder="搜动作名"
+                autoFocus
+              />
+              <button
+                type="button"
+                className="link"
+                onClick={() =>
+                  void patchExercise(ex, {
+                    exercise_id: null,
+                    exercise_name: null,
+                  }).then(() => {
+                    setPickerForExId(null)
+                    setPickerQ('')
+                  })
+                }
+              >
+                清空为槽位
+              </button>
+              <ul>
+                {pickerHits.map((hit) => (
+                  <li key={hit.id}>
+                    <button type="button" onClick={() => void pickSku(ex, hit)}>
+                      {hit.name_zh}
+                      <span>{hit.muscle}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    )
+  }
+
+  function renderSetsRepsWarmup(ex: AdminPlanExercise) {
+    if (!plan || !activeBlock) return null
+    return (
+      <>
+        <td>
+          <input
+            className="num tiny"
+            type="number"
+            value={ex.target_sets ?? ''}
+            onChange={(e) =>
+              setPlan(
+                patchLocalExercise(plan, activeBlock.id, ex.id, {
+                  target_sets: e.target.value ? Number(e.target.value) : null,
+                }),
+              )
+            }
+            onBlur={(e) =>
+              void patchExercise(ex, {
+                target_sets: e.target.value ? Number(e.target.value) : null,
+              })
+            }
+          />
+        </td>
+        <td>
+          <input
+            className="tiny"
+            value={ex.target_reps || ''}
+            onChange={(e) =>
+              setPlan(
+                patchLocalExercise(plan, activeBlock.id, ex.id, {
+                  target_reps: e.target.value,
+                }),
+              )
+            }
+            onBlur={(e) => void patchExercise(ex, { target_reps: e.target.value || null })}
+          />
+        </td>
+        <td>
+          <input
+            className="num tiny"
+            type="number"
+            min={0}
+            value={ex.warmup_sets}
+            onChange={(e) =>
+              setPlan(
+                patchLocalExercise(plan, activeBlock.id, ex.id, {
+                  warmup_sets: Number(e.target.value) || 0,
+                }),
+              )
+            }
+            onBlur={(e) =>
+              void patchExercise(ex, { warmup_sets: Number(e.target.value) || 0 })
+            }
+          />
+        </td>
+      </>
+    )
+  }
+
+  function renderOrderCell(
+    segment: 'warmup' | 'main' | 'all',
+    ex: AdminPlanExercise,
+    index: number,
+    total: number,
+  ) {
+    return (
+      <td className="order-col">
+        <div className="order-cell">
+          <button
+            type="button"
+            disabled={saving || index <= 0}
+            onClick={() => void moveExerciseInSegment(segment, ex.id, -1)}
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            disabled={saving || index >= total - 1}
+            onClick={() => void moveExerciseInSegment(segment, ex.id, 1)}
+          >
+            ↓
+          </button>
+        </div>
+      </td>
+    )
+  }
+
+  function renderFixedRows(rows: AdminPlanExercise[], segment: 'warmup' | 'main', label?: string) {
+    if (!rows.length) return null
+    return (
+      <>
+        {label ? (
+          <tr className="ex-section-row">
+            <td colSpan={7}>{label}</td>
+          </tr>
+        ) : null}
+        {rows.map((ex, index) => (
+          <tr key={ex.id}>
+            {renderOrderCell(segment, ex, index, rows.length)}
+            <td className="ex-cell">{renderNameCell(ex)}</td>
+            <td>
+              <button
+                type="button"
+                className="role-toggle"
+                disabled={saving}
+                onClick={() => void toggleExerciseRole(ex)}
+              >
+                {ex.role === 'warmup' ? '热身 ⇄ 正式' : '正式 ⇄ 热身'}
+              </button>
+            </td>
+            {renderSetsRepsWarmup(ex)}
+            <td>
+              <button type="button" className="danger" onClick={() => void removeExercise(ex)}>
+                删
+              </button>
+            </td>
+          </tr>
+        ))}
+      </>
+    )
+  }
+
+  function renderFrameworkRows() {
+    if (!activeBlock) return null
+    const rows = sortedExercises(activeBlock.exercises)
+    return rows.map((ex, index) => (
+      <tr key={ex.id}>
+        {renderOrderCell('all', ex, index, rows.length)}
+        <td className="ex-cell">{renderNameCell(ex)}</td>
+        <td>
+          <select
+            value={ex.target_muscle || ''}
+            onChange={(e) =>
+              void patchExercise(ex, {
+                target_muscle: e.target.value || null,
+              })
+            }
+          >
+            <option value="">未设</option>
+            {TARGET_MUSCLES.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+        </td>
+        <td>
+          <select
+            value={ex.role}
+            onChange={(e) => void patchExercise(ex, { role: e.target.value })}
+          >
+            {PLAN_SLOT_ROLES.map((r) => (
+              <option key={r.value} value={r.value}>
+                {r.label}
+              </option>
+            ))}
+          </select>
+        </td>
+        <td>
+          <select
+            value={ex.lock_level}
+            onChange={(e) => void patchExercise(ex, { lock_level: e.target.value })}
+          >
+            <option value="slot">可换</option>
+            <option value="fixed">锁定</option>
+          </select>
+        </td>
+        {renderSetsRepsWarmup(ex)}
+        <td>
+          <input
+            key={`alt-${ex.id}-${(ex.alternatives || []).join('|')}`}
+            className="alts"
+            placeholder="备选，逗号分隔"
+            defaultValue={(ex.alternatives || []).join(', ')}
+            onBlur={(e) =>
+              void patchExercise(ex, {
+                alternatives: e.target.value
+                  .split(/[,，]/)
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              })
+            }
+          />
+        </td>
+        <td>
+          <button type="button" className="danger" onClick={() => void removeExercise(ex)}>
+            删
+          </button>
+        </td>
+      </tr>
+    ))
+  }
 
   return (
     <div className="plan-detail">
@@ -457,26 +895,36 @@ export function PlanDetailPage() {
             accept="image/*"
             onChange={(e) => void onUploadCover(e.target.files?.[0] || null)}
           />
-          <label className="cover-url">
-            或粘贴图片外链
-            <div className="cover-url-row">
-              <input
-                value={coverUrlDraft}
-                placeholder="https://cdn.xxx.com/cover.jpg"
-                onChange={(e) => setCoverUrlDraft(e.target.value)}
-              />
-              <button type="button" disabled={saving} onClick={() => void savePlanCoverUrl()}>
-                保存外链
-              </button>
-            </div>
-          </label>
+          <details className="cover-url-fold">
+            <summary>使用图片外链</summary>
+            <label className="cover-url">
+              粘贴图片外链
+              <div className="cover-url-row">
+                <input
+                  value={coverUrlDraft}
+                  placeholder="https://cdn.xxx.com/cover.jpg"
+                  onChange={(e) => setCoverUrlDraft(e.target.value)}
+                />
+                <button type="button" disabled={saving} onClick={() => void savePlanCoverUrl()}>
+                  保存外链
+                </button>
+              </div>
+            </label>
+          </details>
         </div>
 
         <div className="meta-grid">
-          <p className="meta-section-title span-all">主信息（H5 列表 / 详情常用）</p>
           <label>
-            标题
+            计划名称
             <input value={meta.title} onChange={(e) => setMeta({ ...meta, title: e.target.value })} />
+          </label>
+          <label>
+            角标
+            <input
+              value={meta.badge_label}
+              onChange={(e) => setMeta({ ...meta, badge_label: e.target.value })}
+              placeholder="可选，卡面小标"
+            />
           </label>
           <label>
             分类
@@ -496,15 +944,6 @@ export function PlanDetailPage() {
               ) : null}
             </select>
           </label>
-          <label>
-            难度
-            <select value={meta.level} onChange={(e) => setMeta({ ...meta, level: e.target.value })}>
-              <option value="">未设</option>
-              <option value="beginner">新手</option>
-              <option value="intermediate">进阶</option>
-              <option value="advanced">强化</option>
-            </select>
-          </label>
           <label className="check">
             <input
               type="checkbox"
@@ -513,16 +952,19 @@ export function PlanDetailPage() {
             />
             已发布
           </label>
-          <label className="span-all">
-            简介
-            <textarea
-              rows={3}
-              value={meta.description}
-              onChange={(e) => setMeta({ ...meta, description: e.target.value })}
+          <label>
+            每周天数
+            <input
+              className="num"
+              type="number"
+              min={1}
+              max={7}
+              value={meta.days_per_week}
+              onChange={(e) => setMeta({ ...meta, days_per_week: Number(e.target.value) || 3 })}
             />
           </label>
           <div className="span-all">
-            <div className="field-label">部位</div>
+            <div className="field-label">部位标签</div>
             <div className="chip-row">
               {MUSCLES.map((m) => (
                 <button
@@ -536,70 +978,51 @@ export function PlanDetailPage() {
               ))}
             </div>
           </div>
-          <div className="span-all">
-            <div className="field-label">器械</div>
-            <div className="chip-row">
-              {PLAN_GEAR_TAGS.map((g) => (
-                <button
-                  key={g}
-                  type="button"
-                  className={meta.gear_tags.includes(g) ? 'on' : ''}
-                  onClick={() => setMeta({ ...meta, gear_tags: toggleTag(meta.gear_tags, g) })}
-                >
-                  {g}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <p className="meta-section-title span-all">次要</p>
-          <label>
-            角标
-            <input
-              value={meta.badge_label}
-              onChange={(e) => setMeta({ ...meta, badge_label: e.target.value })}
-              placeholder="可选，卡面小标"
-            />
-          </label>
-          <label>
-            分化短句
-            <input
-              value={meta.split_summary}
-              onChange={(e) => setMeta({ ...meta, split_summary: e.target.value })}
-              placeholder="如：胸 · 背 · 腿"
-            />
-          </label>
-          <label>
-            时长 min
-            <input
-              className="num"
-              value={meta.minutes_min}
-              onChange={(e) => setMeta({ ...meta, minutes_min: e.target.value })}
-            />
-          </label>
-          <label>
-            时长 max
-            <input
-              className="num"
-              value={meta.minutes_max}
-              onChange={(e) => setMeta({ ...meta, minutes_max: e.target.value })}
-            />
-          </label>
-          <label>
-            每周天数
-            <input
-              className="num"
-              type="number"
-              min={1}
-              max={7}
-              value={meta.days_per_week}
-              onChange={(e) => setMeta({ ...meta, days_per_week: Number(e.target.value) || 3 })}
+          <label className="span-all">
+            简介
+            <textarea
+              rows={3}
+              value={meta.description}
+              onChange={(e) => setMeta({ ...meta, description: e.target.value })}
             />
           </label>
 
           <details className="meta-advanced span-all">
-            <summary>高级</summary>
+            <summary>更多设置</summary>
             <div className="meta-grid meta-advanced-grid">
+              <label>
+                难度
+                <select value={meta.level} onChange={(e) => setMeta({ ...meta, level: e.target.value })}>
+                  <option value="">未设</option>
+                  <option value="beginner">新手</option>
+                  <option value="intermediate">进阶</option>
+                  <option value="advanced">强化</option>
+                </select>
+              </label>
+              <label>
+                分化短句
+                <input
+                  value={meta.split_summary}
+                  onChange={(e) => setMeta({ ...meta, split_summary: e.target.value })}
+                  placeholder="如：胸 · 背 · 腿"
+                />
+              </label>
+              <label>
+                时长 min
+                <input
+                  className="num"
+                  value={meta.minutes_min}
+                  onChange={(e) => setMeta({ ...meta, minutes_min: e.target.value })}
+                />
+              </label>
+              <label>
+                时长 max
+                <input
+                  className="num"
+                  value={meta.minutes_max}
+                  onChange={(e) => setMeta({ ...meta, minutes_max: e.target.value })}
+                />
+              </label>
               <label>
                 类型
                 <select
@@ -619,6 +1042,21 @@ export function PlanDetailPage() {
                   onChange={(e) => setMeta({ ...meta, sort_order: Number(e.target.value) || 0 })}
                 />
               </label>
+              <div className="span-all">
+                <div className="field-label">器械标签</div>
+                <div className="chip-row">
+                  {PLAN_GEAR_TAGS.map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      className={meta.gear_tags.includes(g) ? 'on' : ''}
+                      onClick={() => setMeta({ ...meta, gear_tags: toggleTag(meta.gear_tags, g) })}
+                    >
+                      {g}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           </details>
         </div>
@@ -714,9 +1152,37 @@ export function PlanDetailPage() {
                   })}
                 </div>
 
+                {mergeCandidates.length > 0 ? (
+                  <div className="merge-bar">
+                    <span className="field-label">合并到其他板块</span>
+                    <div className="merge-row">
+                      <select
+                        value={mergeTargetId === '' ? '' : String(mergeTargetId)}
+                        onChange={(e) =>
+                          setMergeTargetId(e.target.value ? Number(e.target.value) : '')
+                        }
+                      >
+                        <option value="">选择目标板块</option>
+                        {mergeCandidates.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.title}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={saving || mergeTargetId === ''}
+                        onClick={() => void mergeActiveBlock()}
+                      >
+                        合并
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
                 <div className="block-cover">
-                  <div className="field-label">板块背景图（H5 板块卡暗角底图）</div>
-                  <div className="block-cover-preview">
+                  <div className="field-label">板块背景图</div>
+                  <div className="block-cover-preview compact">
                     {activeBlock.cover_url ? (
                       <img src={mediaSrc(activeBlock.cover_url) || ''} alt="" />
                     ) : (
@@ -738,14 +1204,6 @@ export function PlanDetailPage() {
                       accept="image/*"
                       onChange={(e) => void onUploadBlockCover(e.target.files?.[0] || null)}
                     />
-                    <input
-                      value={blockCoverUrlDraft}
-                      placeholder="或粘贴 https://… 外链"
-                      onChange={(e) => setBlockCoverUrlDraft(e.target.value)}
-                    />
-                    <button type="button" disabled={saving} onClick={() => void saveBlockCoverUrl()}>
-                      保存外链
-                    </button>
                     {activeBlock.cover_url ? (
                       <button
                         type="button"
@@ -760,6 +1218,19 @@ export function PlanDetailPage() {
                       </button>
                     ) : null}
                   </div>
+                  <details className="cover-url-fold">
+                    <summary>使用图片外链</summary>
+                    <div className="cover-url-row">
+                      <input
+                        value={blockCoverUrlDraft}
+                        placeholder="https://… 外链"
+                        onChange={(e) => setBlockCoverUrlDraft(e.target.value)}
+                      />
+                      <button type="button" disabled={saving} onClick={() => void saveBlockCoverUrl()}>
+                        保存外链
+                      </button>
+                    </div>
+                  </details>
                 </div>
               </div>
 
@@ -771,222 +1242,50 @@ export function PlanDetailPage() {
               </div>
 
               <div className="ex-table-wrap">
-                <table>
+                <table className={isFixed ? 'ex-table fixed' : 'ex-table framework'}>
                   <thead>
                     <tr>
+                      <th className="order-col">顺序</th>
                       <th>动作</th>
-                      <th>目标肌</th>
-                      <th>角色</th>
-                      <th>锁定</th>
+                      {isFixed ? <th>段位</th> : null}
+                      {!isFixed ? (
+                        <>
+                          <th>目标肌</th>
+                          <th>角色</th>
+                          <th>锁定</th>
+                        </>
+                      ) : null}
                       <th>组</th>
                       <th>次数</th>
-                      <th>热身</th>
-                      <th>备选</th>
+                      <th>热身组</th>
+                      {!isFixed ? <th>备选</th> : null}
                       <th></th>
                     </tr>
                   </thead>
                   <tbody>
-                    {activeBlock.exercises.map((ex) => (
-                      <tr key={ex.id}>
-                        <td className="ex-cell">
-                          <div className="ex-name">
-                            {ex.thumb_url ? (
-                              <img src={mediaSrc(ex.thumb_url) || ''} alt="" />
-                            ) : (
-                              <span className="ph" />
-                            )}
-                            <div>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                                <strong>{ex.exercise_name || '（空槽位）'}</strong>
-                                {ex.demo_url ? (
-                                  <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 4, background: 'rgba(196,250,112,0.18)', color: 'var(--f-accent, #c4fa70)' }}>
-                                    示范
-                                  </span>
-                                ) : null}
-                                {ex.highlight_url ? (
-                                  <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 4, background: 'rgba(99,179,237,0.18)', color: '#7dd3fc' }}>
-                                    教学
-                                  </span>
-                                ) : null}
-                              </div>
-                              <button
-                                type="button"
-                                className="link"
-                                onClick={() => {
-                                  setPickerForExId(ex.id)
-                                  setPickerQ(ex.exercise_name || '')
-                                }}
-                              >
-                                选 SKU / 改
-                              </button>
-                              {pickerForExId === ex.id ? (
-                                <div className="picker">
-                                  <input
-                                    value={pickerQ}
-                                    onChange={(e) => setPickerQ(e.target.value)}
-                                    placeholder="搜动作名"
-                                    autoFocus
-                                  />
-                                  <button
-                                    type="button"
-                                    className="link"
-                                    onClick={() =>
-                                      void patchExercise(ex, {
-                                        exercise_id: null,
-                                        exercise_name: null,
-                                      }).then(() => {
-                                        setPickerForExId(null)
-                                        setPickerQ('')
-                                      })
-                                    }
-                                  >
-                                    清空为槽位
-                                  </button>
-                                  <ul>
-                                    {pickerHits.map((hit) => (
-                                      <li key={hit.id}>
-                                        <button type="button" onClick={() => void pickSku(ex, hit)}>
-                                          {hit.name_zh}
-                                          <span>{hit.muscle}</span>
-                                        </button>
-                                      </li>
-                                    ))}
-                                  </ul>
-                                </div>
-                              ) : null}
-                            </div>
-                          </div>
-                        </td>
-                        <td>
-                          <select
-                            value={ex.target_muscle || ''}
-                            onChange={(e) =>
-                              void patchExercise(ex, {
-                                target_muscle: e.target.value || null,
-                              })
-                            }
-                          >
-                            <option value="">未设</option>
-                            {TARGET_MUSCLES.map((m) => (
-                              <option key={m} value={m}>
-                                {m}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-                        <td>
-                          <select
-                            value={ex.role}
-                            onChange={(e) => void patchExercise(ex, { role: e.target.value })}
-                          >
-                            {PLAN_SLOT_ROLES.map((r) => (
-                              <option key={r.value} value={r.value}>
-                                {r.label}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-                        <td>
-                          <select
-                            value={ex.lock_level}
-                            onChange={(e) => void patchExercise(ex, { lock_level: e.target.value })}
-                          >
-                            <option value="slot">可换</option>
-                            <option value="fixed">锁定</option>
-                          </select>
-                        </td>
-                        <td>
-                          <input
-                            className="num tiny"
-                            type="number"
-                            value={ex.target_sets ?? ''}
-                            onChange={(e) =>
-                              setPlan({
-                                ...plan,
-                                blocks: plan.blocks.map((b) =>
-                                  b.id !== activeBlock.id
-                                    ? b
-                                    : {
-                                        ...b,
-                                        exercises: b.exercises.map((row) =>
-                                          row.id === ex.id
-                                            ? {
-                                                ...row,
-                                                target_sets: e.target.value
-                                                  ? Number(e.target.value)
-                                                  : null,
-                                              }
-                                            : row,
-                                        ),
-                                      },
-                                ),
-                              })
-                            }
-                            onBlur={(e) =>
-                              void patchExercise(ex, {
-                                target_sets: e.target.value ? Number(e.target.value) : null,
-                              })
-                            }
-                          />
-                        </td>
-                        <td>
-                          <input
-                            className="tiny"
-                            value={ex.target_reps || ''}
-                            onChange={(e) =>
-                              setPlan({
-                                ...plan,
-                                blocks: plan.blocks.map((b) =>
-                                  b.id !== activeBlock.id
-                                    ? b
-                                    : {
-                                        ...b,
-                                        exercises: b.exercises.map((row) =>
-                                          row.id === ex.id
-                                            ? { ...row, target_reps: e.target.value }
-                                            : row,
-                                        ),
-                                      },
-                                ),
-                              })
-                            }
-                            onBlur={(e) => void patchExercise(ex, { target_reps: e.target.value || null })}
-                          />
-                        </td>
-                        <td>
-                          <input
-                            className="num tiny"
-                            type="number"
-                            min={0}
-                            value={ex.warmup_sets}
-                            onChange={(e) =>
-                              void patchExercise(ex, { warmup_sets: Number(e.target.value) || 0 })
-                            }
-                          />
-                        </td>
-                        <td>
-                          <input
-                            key={`alt-${ex.id}-${(ex.alternatives || []).join('|')}`}
-                            className="alts"
-                            placeholder="备选，逗号分隔"
-                            defaultValue={(ex.alternatives || []).join(', ')}
-                            onBlur={(e) =>
-                              void patchExercise(ex, {
-                                alternatives: e.target.value
-                                  .split(/[,，]/)
-                                  .map((s) => s.trim())
-                                  .filter(Boolean),
-                              })
-                            }
-                          />
-                        </td>
-                        <td>
-                          <button type="button" className="danger" onClick={() => void removeExercise(ex)}>
-                            删
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {isFixed ? (
+                      <>
+                        {renderFixedRows(
+                          warmupRows,
+                          'warmup',
+                          mainRows.length ? '热身激活' : undefined,
+                        )}
+                        {renderFixedRows(
+                          mainRows,
+                          'main',
+                          warmupRows.length ? '正式训练' : undefined,
+                        )}
+                        {!activeBlock.exercises.length ? (
+                          <tr>
+                            <td colSpan={7} className="state">
+                              暂无动作行
+                            </td>
+                          </tr>
+                        ) : null}
+                      </>
+                    ) : (
+                      renderFrameworkRows()
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -994,6 +1293,33 @@ export function PlanDetailPage() {
           )}
         </div>
       </section>
+
+      {mediaPreview ? (
+        <div
+          className="media-modal"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setMediaPreview(null)}
+        >
+          <div className="media-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="media-modal-head">
+              <strong>{mediaPreview.kind === 'demo' ? '示范预览' : '教学预览'}</strong>
+              <button type="button" onClick={() => setMediaPreview(null)}>
+                关闭
+              </button>
+            </div>
+            {mediaPreview.kind === 'demo' ? (
+              isLikelyImageMedia(mediaPreview.url) ? (
+                <img src={mediaPreview.url} alt="" />
+              ) : (
+                <video src={mediaPreview.url} muted loop autoPlay playsInline controls />
+              )
+            ) : (
+              <video src={mediaPreview.url} controls autoPlay playsInline />
+            )}
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }

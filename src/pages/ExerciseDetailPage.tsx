@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ImageCropModal } from '../components/ImageCropModal'
 import {
@@ -6,8 +6,6 @@ import {
   fetchAiDraft,
   fetchExerciseDetail,
   mediaSrc,
-  publishMedia,
-  rollbackMedia,
   updateExercise,
   uploadExerciseMedia,
   type AiDraftResult,
@@ -49,9 +47,12 @@ type FormState = {
   joint_stress: Record<string, string>
 }
 
+type UploadRole = 'demo' | 'highlight_video' | 'start' | 'end'
+
 function toForm(data: ExerciseDetail): FormState {
   const joints: Record<string, string> = {}
   for (const key of JOINT_KEYS) joints[key] = data.joint_stress?.[key] || 'low'
+  const steps = [...(data.instructions_zh || [])].map((s) => String(s || ''))
   return {
     name_zh: data.name_zh || '',
     muscle: data.muscle || '全身',
@@ -63,7 +64,7 @@ function toForm(data: ExerciseDetail): FormState {
     coach_core: !!data.coach_core,
     needs_review: !!data.needs_review,
     slot_roles: [...(data.slot_roles || [])],
-    instructions: [...(data.instructions_zh || []), '', '', '', ''].slice(0, 4),
+    instructions: steps.length ? steps : [''],
     cues: (data.cues_zh || []).join('\n'),
     mistakes: (data.common_mistakes_zh || []).join('\n'),
     aliases: (data.aliases || []).join('\n'),
@@ -78,10 +79,16 @@ function lines(text: string): string[] {
     .filter(Boolean)
 }
 
+function slotUrl(data: ExerciseDetail | null, role: string): string | undefined {
+  return data?.slots.find((s) => s.role === role)?.url || undefined
+}
+
 export function ExerciseDetailPage() {
   const { id = '' } = useParams()
   const navigate = useNavigate()
-  const fileRef = useRef<HTMLInputElement>(null)
+  const demoFileRef = useRef<HTMLInputElement>(null)
+  const highlightFileRef = useRef<HTMLInputElement>(null)
+  const frameFileRef = useRef<HTMLInputElement>(null)
   const [data, setData] = useState<ExerciseDetail | null>(null)
   const [form, setForm] = useState<FormState | null>(null)
   const [error, setError] = useState('')
@@ -92,9 +99,12 @@ export function ExerciseDetailPage() {
   const [aiBusy, setAiBusy] = useState(false)
   const [aiDraftPreview, setAiDraftPreview] = useState<AiDraftResult | null>(null)
   const [aiPick, setAiPick] = useState<Record<string, boolean>>({})
-  const [activeRole, setActiveRole] = useState('demo')
-  const [autoFlip, setAutoFlip] = useState(false)
+  const [frameFlip, setFrameFlip] = useState<'start' | 'end'>('start')
+  const [demoDragging, setDemoDragging] = useState(false)
   const [cropFile, setCropFile] = useState<File | null>(null)
+  const [cropRole, setCropRole] = useState<UploadRole>('start')
+  const [pendingFrameRole, setPendingFrameRole] = useState<'start' | 'end'>('start')
+  const [highlightPreview, setHighlightPreview] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -105,11 +115,6 @@ export function ExerciseDetailPage() {
         if (!alive) return
         setData(res)
         setForm(toForm(res))
-        const preferred =
-          res.slots.find((s) => (s.role === 'demo' || s.role === 'highlight_video') && s.url)?.role ||
-          res.slots.find((s) => s.role !== 'tip' && s.url)?.role ||
-          'demo'
-        setActiveRole(preferred)
       })
       .catch((err: unknown) => {
         if (alive) setError(err instanceof Error ? err.message : '加载失败')
@@ -122,26 +127,19 @@ export function ExerciseDetailPage() {
     }
   }, [id])
 
-  const activeSlot = data?.slots.find((s) => s.role === activeRole)
-  const startUrl = useMemo(
-    () => mediaSrc(data?.slots.find((s) => s.role === 'start')?.url),
-    [data],
-  )
-  const endUrl = useMemo(
-    () => mediaSrc(data?.slots.find((s) => s.role === 'end')?.url),
-    [data],
-  )
-  const previewUrl = mediaSrc(activeSlot?.url)
+  const demoUrl = useMemo(() => mediaSrc(slotUrl(data, 'demo')), [data])
+  const highlightUrl = useMemo(() => mediaSrc(slotUrl(data, 'highlight_video')), [data])
+  const startUrl = useMemo(() => mediaSrc(slotUrl(data, 'start')), [data])
+  const endUrl = useMemo(() => mediaSrc(slotUrl(data, 'end')), [data])
   const subOptions = form?.muscle ? SUB_REGIONS[form.muscle] || [] : []
 
   useEffect(() => {
-    if (!autoFlip || !startUrl || !endUrl) return
-    if (activeRole !== 'start' && activeRole !== 'end') return
+    if (demoUrl || !startUrl || !endUrl) return
     const timer = window.setInterval(() => {
-      setActiveRole((prev) => (prev === 'start' ? 'end' : 'start'))
+      setFrameFlip((prev) => (prev === 'start' ? 'end' : 'start'))
     }, 1200)
     return () => window.clearInterval(timer)
-  }, [autoFlip, startUrl, endUrl, activeRole])
+  }, [demoUrl, startUrl, endUrl])
 
   function applyDetail(next: ExerciseDetail, msg?: string) {
     setData(next)
@@ -164,7 +162,7 @@ export function ExerciseDetailPage() {
         gear: form.gear,
         modality: form.modality,
         coach_core: form.coach_core,
-        needs_review: false,
+        needs_review: form.needs_review,
         slot_roles: form.slot_roles,
         instructions_zh: form.instructions.map((s) => s.trim()).filter(Boolean),
         cues_zh: lines(form.cues),
@@ -236,7 +234,7 @@ export function ExerciseDetailPage() {
       applied.push('类型')
     }
     if (aiPick.instructions && d.instructions_zh?.length) {
-      next.instructions = [...d.instructions_zh, '', '', '', ''].slice(0, 4)
+      next.instructions = [...d.instructions_zh]
       applied.push('动作步骤')
     }
     if (aiPick.cues && d.cues_zh?.length) {
@@ -271,80 +269,44 @@ export function ExerciseDetailPage() {
     return type.startsWith('image/') || /\.(jpe?g|png|webp|bmp)$/i.test(name)
   }
 
-  async function uploadPicked(file: File) {
+  async function uploadForRole(role: UploadRole, file: File) {
     if (!data) return
     setMediaBusy(true)
     setError('')
     setNotice('')
     try {
-      const next = await uploadExerciseMedia(data.id, activeRole, file, true)
-      applyDetail(next, `「${ROLE_LABELS[activeRole] || activeRole}」已上传并生效`)
+      const next = await uploadExerciseMedia(data.id, role, file, true)
+      applyDetail(next, `「${ROLE_LABELS[role] || role}」已上传并生效`)
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '上传失败')
     } finally {
       setMediaBusy(false)
       setCropFile(null)
-      if (fileRef.current) fileRef.current.value = ''
+      if (demoFileRef.current) demoFileRef.current.value = ''
+      if (highlightFileRef.current) highlightFileRef.current.value = ''
+      if (frameFileRef.current) frameFileRef.current.value = ''
     }
   }
 
-  async function onPickFile(file: File | null) {
+  async function onPickFile(role: UploadRole, file: File | null) {
     if (!file || !data) return
     if (needsCrop(file)) {
+      setCropRole(role)
       setCropFile(file)
-      if (fileRef.current) fileRef.current.value = ''
       return
     }
-    await uploadPicked(file)
+    await uploadForRole(role, file)
   }
 
-  async function onPublishDraft() {
-    const mediaId = activeSlot?.draft?.media_id
-    if (!mediaId || !data) return
+  async function onClearRole(role: UploadRole, label: string) {
+    if (!data || !slotUrl(data, role)) return
+    if (!window.confirm(`清空「${label}」？会立刻从 H5 移除，动作本身仍保留。`)) return
     setMediaBusy(true)
     setError('')
     try {
-      const next = await publishMedia(mediaId)
-      applyDetail(next, '草稿已发布')
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : '发布失败')
-    } finally {
-      setMediaBusy(false)
-    }
-  }
-
-  async function onRollback() {
-    if (!data || !activeSlot) return
-    const target =
-      activeSlot.draft?.media_id ||
-      activeSlot.rollback_media_id ||
-      activeSlot.published?.media_id ||
-      activeSlot.media_id
-    if (!target) {
-      setError('没有可回滚的版本')
-      return
-    }
-    setMediaBusy(true)
-    setError('')
-    try {
-      const next = await rollbackMedia(target)
-      applyDetail(next, '已恢复上一版素材')
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : '回滚失败')
-    } finally {
-      setMediaBusy(false)
-    }
-  }
-
-  async function onClearSlot() {
-    if (!data || !activeSlot?.url) return
-    const label = ROLE_LABELS[activeRole] || activeRole
-    if (!window.confirm(`清空「${label}」素材？会立刻从 H5 移除，动作本身仍保留。`)) return
-    setMediaBusy(true)
-    setError('')
-    try {
-      const next = await clearExerciseSlot(data.id, activeRole)
-      applyDetail(next, `已清空「${label}」素材`)
+      const next = await clearExerciseSlot(data.id, role)
+      applyDetail(next, `已清空「${label}」`)
+      if (role === 'highlight_video') setHighlightPreview(false)
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '清空失败')
     } finally {
@@ -372,6 +334,20 @@ export function ExerciseDetailPage() {
     }
   }
 
+  function onDemoDrag(e: DragEvent, over: boolean) {
+    e.preventDefault()
+    e.stopPropagation()
+    setDemoDragging(over)
+  }
+
+  async function onDemoDrop(e: DragEvent) {
+    e.preventDefault()
+    e.stopPropagation()
+    setDemoDragging(false)
+    const file = e.dataTransfer.files?.[0] || null
+    await onPickFile('demo', file)
+  }
+
   if (loading) {
     return (
       <div className="ex-detail">
@@ -392,26 +368,42 @@ export function ExerciseDetailPage() {
   if (!data || !form) return null
 
   const listReturn = peekExercisesReturn()
-  const primarySlots = (['demo', 'highlight_video'] as const)
-    .map((role) => data.slots.find((s) => s.role === role))
-    .filter((s): s is NonNullable<typeof s> => Boolean(s))
-  const frameSlots = (['start', 'end'] as const)
-    .map((role) => data.slots.find((s) => s.role === role))
-    .filter((s): s is NonNullable<typeof s> => Boolean(s))
-  const videoReadyCount = primarySlots.filter((s) => s.url).length
+  const frameShowUrl = frameFlip === 'end' && endUrl ? endUrl : startUrl
+  const hasDemo = Boolean(demoUrl)
+  const hasFrames = Boolean(startUrl || endUrl)
 
   return (
     <div className="ex-detail">
       {cropFile ? (
         <ImageCropModal
           file={cropFile}
-          title={`裁剪「${ROLE_LABELS[activeRole] || activeRole}」`}
+          title={`裁剪「${ROLE_LABELS[cropRole] || cropRole}」`}
           onCancel={() => setCropFile(null)}
           onConfirm={(file) => {
-            void uploadPicked(file)
+            void uploadForRole(cropRole, file)
           }}
         />
       ) : null}
+
+      {highlightPreview && highlightUrl ? (
+        <div
+          className="hl-modal"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setHighlightPreview(false)}
+        >
+          <div className="hl-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="hl-modal-head">
+              <strong>有声教学视频</strong>
+              <button type="button" className="secondary" onClick={() => setHighlightPreview(false)}>
+                关闭
+              </button>
+            </div>
+            <video src={highlightUrl} controls autoPlay playsInline />
+          </div>
+        </div>
+      ) : null}
+
       <div className="nav-row">
         <button type="button" className="back-btn" onClick={() => navigate(listReturn)}>
           <svg viewBox="0 0 20 20" aria-hidden="true">
@@ -481,133 +473,179 @@ export function ExerciseDetailPage() {
       {notice ? <div className="banner ok">{notice}</div> : null}
 
       <div className="detail-grid">
-        <section className="panel">
+        <section className="panel media-panel">
           <div className="panel-head">
-            <strong>示范素材（与工坊同构）</strong>
-            <span className={`status ${videoReadyCount === 0 ? 'wait' : ''}`}>
-              主视频 {videoReadyCount} / 2
-            </span>
+            <strong>动作示范</strong>
+            <span className={`status ${hasDemo ? '' : 'wait'}`}>{hasDemo ? '已就绪' : '待补'}</span>
           </div>
-          <div className="panel-note">
-            H5 动作页优先播「循环示范（静音循环 MP4/GIF）」，正文折叠播「教学视频（有声讲解）」。上传即刻生效；女性/专项计划的专属示范请直接在内容工坊挂计划，不覆盖总库。
-          </div>
-          <div className="media-preview">
-            {previewUrl ? (
-              previewUrl.match(/\.(mp4|webm|mov)(\?|$)/i) ? (
-                <video src={previewUrl} muted loop playsInline autoPlay controls />
+
+          <div
+            className={`demo-stage ${demoDragging ? 'drag-over' : ''} ${!hasDemo && !hasFrames ? 'empty' : ''}`}
+            onDragEnter={(e) => onDemoDrag(e, true)}
+            onDragOver={(e) => onDemoDrag(e, true)}
+            onDragLeave={(e) => onDemoDrag(e, false)}
+            onDrop={(e) => void onDemoDrop(e)}
+          >
+            {hasDemo ? (
+              demoUrl!.match(/\.(mp4|webm|mov)(\?|$)/i) ? (
+                <video key={demoUrl} src={demoUrl!} muted loop playsInline autoPlay />
               ) : (
-                <img src={previewUrl} alt="" />
+                <img key={demoUrl} src={demoUrl!} alt="" />
+              )
+            ) : hasFrames ? (
+              frameShowUrl ? (
+                <img key={frameShowUrl} src={frameShowUrl} alt="" />
+              ) : (
+                <div className="demo-empty">暂无预览</div>
               )
             ) : (
-              '暂无预览'
+              <div className="demo-empty">
+                <b>拖拽 GIF / MP4 到此处</b>
+                <span>或点击下方上传；GIF 会自动转轻量循环示范</span>
+              </div>
             )}
           </div>
-          <div className="slot-strip slot-strip-2">
-            {primarySlots.map((slot) => (
-              <button
-                key={slot.role}
-                type="button"
-                className={`slot-card ${slot.url ? 'on' : ''} ${activeRole === slot.role ? 'active' : ''}`}
-                onClick={() => {
-                  setActiveRole(slot.role)
-                  setAutoFlip(false)
-                }}
-              >
-                <b>{ROLE_LABELS[slot.role] || slot.role}</b>
-                <span>
-                  {slot.url
-                    ? slot.status === 'draft'
-                      ? '有草稿待发'
-                      : '已就绪'
-                    : slot.role === 'demo'
-                      ? '待上传 MP4/GIF'
-                      : '可选有声视频'}
-                </span>
-              </button>
-            ))}
-          </div>
-          <details className="legacy-frames">
-            <summary>
-              静态起止图兜底（无循环示范时 H5 轮播 · {frameSlots.filter((s) => s.url).length}/2）
-            </summary>
-            <div className="slot-strip slot-strip-2">
-              {frameSlots.map((slot) => (
-                <button
-                  key={slot.role}
-                  type="button"
-                  className={`slot-card ${slot.url ? 'on' : ''} ${activeRole === slot.role ? 'active' : ''}`}
-                  onClick={() => {
-                    setActiveRole(slot.role)
-                    setAutoFlip(false)
-                  }}
-                >
-                  <b>{ROLE_LABELS[slot.role] || slot.role}</b>
-                  <span>{slot.url ? '已就绪' : '空'}</span>
-                </button>
-              ))}
-            </div>
-          </details>
+
           <div className="media-actions">
-            <span className="slot-hint">
-              当前槽位：<b>{ROLE_LABELS[activeRole] || activeRole}</b>
-              {activeSlot?.url ? ' · 上传新文件会直接替换（可撤回上一版）' : ' · 点击右侧上传'}
-            </span>
             <button
               type="button"
               className="secondary"
               disabled={mediaBusy}
-              onClick={() => fileRef.current?.click()}
+              onClick={() => demoFileRef.current?.click()}
             >
-              {mediaBusy
-                ? '处理中…'
-                : activeSlot?.url
-                  ? `替换「${ROLE_LABELS[activeRole] || activeRole}」`
-                  : `上传「${ROLE_LABELS[activeRole] || activeRole}」`}
+              {mediaBusy ? '处理中…' : hasDemo ? '替换示范' : '上传示范'}
             </button>
-            {activeSlot?.url ? (
-              <button type="button" className="secondary danger" disabled={mediaBusy} onClick={onClearSlot}>
-                清空此槽
-              </button>
-            ) : null}
-            {activeSlot?.draft?.media_id ? (
-              <button type="button" className="secondary" disabled={mediaBusy} onClick={onPublishDraft}>
-                发布旧草稿
-              </button>
-            ) : null}
-            {activeSlot?.can_rollback || activeSlot?.draft ? (
-              <button type="button" className="secondary" disabled={mediaBusy} onClick={onRollback}>
-                {activeSlot?.draft ? '丢弃草稿' : '撤回上一版'}
-              </button>
-            ) : null}
-            {startUrl && endUrl ? (
+            {hasDemo ? (
               <button
                 type="button"
-                className="secondary"
-                onClick={() => {
-                  setActiveRole('start')
-                  setAutoFlip((v) => !v)
-                }}
+                className="secondary danger"
+                disabled={mediaBusy}
+                onClick={() => void onClearRole('demo', '动作示范')}
               >
-                {autoFlip ? '暂停切帧' : '预览起止切帧'}
+                清空
               </button>
             ) : null}
+            {!hasDemo && startUrl && endUrl ? (
+              <span className="slot-hint">无循环示范时自动轮播起止静图</span>
+            ) : null}
             <input
-              ref={fileRef}
+              ref={demoFileRef}
               type="file"
               hidden
-              accept={
-                activeRole === 'demo' || activeRole === 'highlight_video'
-                  ? 'video/*,image/*,.gif'
-                  : 'image/*,.gif'
-              }
-              onChange={(e) => onPickFile(e.target.files?.[0] || null)}
+              accept="video/*,image/gif,.gif,.mp4,.webm,.mov"
+              onChange={(e) => void onPickFile('demo', e.target.files?.[0] || null)}
             />
           </div>
+
+          <div className={`highlight-strip ${highlightUrl ? 'ready' : ''}`}>
+            {highlightUrl ? (
+              <>
+                <div className="highlight-meta">
+                  <b>有声教学视频</b>
+                  <span>可选 · 教练卡优先播</span>
+                </div>
+                <div className="highlight-actions">
+                  <button type="button" className="secondary" onClick={() => setHighlightPreview(true)}>
+                    ▶ 预览
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={mediaBusy}
+                    onClick={() => highlightFileRef.current?.click()}
+                  >
+                    替换
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary danger"
+                    disabled={mediaBusy}
+                    onClick={() => void onClearRole('highlight_video', '有声教学视频')}
+                  >
+                    删除
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="highlight-meta">
+                  <b>有声教学视频（可选）</b>
+                  <span>未上传</span>
+                </div>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={mediaBusy}
+                  onClick={() => highlightFileRef.current?.click()}
+                >
+                  ＋ 上传
+                </button>
+              </>
+            )}
+            <input
+              ref={highlightFileRef}
+              type="file"
+              hidden
+              accept="video/*,.mp4,.webm,.mov"
+              onChange={(e) => void onPickFile('highlight_video', e.target.files?.[0] || null)}
+            />
+          </div>
+
+          <details className="legacy-frames">
+            <summary>
+              静态起止图（兜底）· {[startUrl, endUrl].filter(Boolean).length}/2
+            </summary>
+            <div className="frame-grid">
+              {(['start', 'end'] as const).map((role) => {
+                const url = role === 'start' ? startUrl : endUrl
+                return (
+                  <div key={role} className="frame-card">
+                    <div className="frame-thumb">
+                      {url ? <img src={url} alt="" /> : <span>空</span>}
+                    </div>
+                    <div className="frame-meta">
+                      <b>{ROLE_LABELS[role] || role}</b>
+                      <div className="frame-actions">
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={mediaBusy}
+                          onClick={() => {
+                            setPendingFrameRole(role)
+                            frameFileRef.current?.click()
+                          }}
+                        >
+                          {url ? '替换' : '上传'}
+                        </button>
+                        {url ? (
+                          <button
+                            type="button"
+                            className="secondary danger"
+                            disabled={mediaBusy}
+                            onClick={() => void onClearRole(role, ROLE_LABELS[role] || role)}
+                          >
+                            清空
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+            <input
+              ref={frameFileRef}
+              type="file"
+              hidden
+              accept="image/*,.jpg,.jpeg,.png,.webp,.gif"
+              onChange={(e) => void onPickFile(pendingFrameRole, e.target.files?.[0] || null)}
+            />
+          </details>
         </section>
 
         <section className="panel">
           <div className="form-section">
-            <div className="form-title">标准分类与定位</div>
+            <div className="form-title">基础信息</div>
             <div className="form-grid">
               <div className="form-control">
                 <label>中文名</label>
@@ -664,7 +702,7 @@ export function ExerciseDetailPage() {
                 </select>
               </div>
               <div className="form-control span-2">
-                <label>协同部位（可多选 · 同步 H5 发力小人 & AI 排课）</label>
+                <label>协同部位（可多选）</label>
                 <div className="chip-row">
                   {BODY_MUSCLES.filter((m) => m !== form.muscle).map((m) => {
                     const on = form.secondary_muscles.includes(m)
@@ -689,6 +727,63 @@ export function ExerciseDetailPage() {
                 </div>
               </div>
               <div className="form-control span-2">
+                <label>靶区细分（可多选）</label>
+                <div className="chip-row">
+                  {subOptions.map((s) => {
+                    const on = parseSubRegions(form.sub_region).includes(s)
+                    return (
+                      <button
+                        key={s}
+                        type="button"
+                        className={`chip-toggle ${on ? 'on' : ''}`}
+                        onClick={() =>
+                          setForm({ ...form, sub_region: toggleSubRegion(form.sub_region, s) })
+                        }
+                      >
+                        {s}
+                      </button>
+                    )
+                  })}
+                  {!subOptions.length ? (
+                    <span className="field-hint">当前主部位暂无细分选项</span>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="form-section">
+            <div className="form-grid">
+              <div className="form-control">
+                <label>发力提示 · Cues（每行一条）</label>
+                <textarea
+                  value={form.cues}
+                  onChange={(e) => setForm({ ...form, cues: e.target.value })}
+                />
+              </div>
+              <div className="form-control">
+                <label>常见错误 · Mistakes（每行一条）</label>
+                <textarea
+                  value={form.mistakes}
+                  onChange={(e) => setForm({ ...form, mistakes: e.target.value })}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="form-section">
+            <div className="form-title">口语别名（每行一个）</div>
+            <textarea
+              value={form.aliases}
+              onChange={(e) => setForm({ ...form, aliases: e.target.value })}
+              placeholder={'平板卧推\n杠铃推胸'}
+            />
+          </div>
+
+          <details className="form-section adv-block">
+            <summary>高级属性（AI 排课与避伤用）</summary>
+            <div className="form-grid" style={{ marginTop: 12 }}>
+              <div className="form-control span-2">
                 <label>动作定位</label>
                 <div className="chip-row">
                   {PLAN_SLOT_ROLES.map((role) => {
@@ -708,27 +803,6 @@ export function ExerciseDetailPage() {
                         }
                       >
                         {role.label}
-                      </button>
-                    )
-                  })}
-                </div>
-                <span className="field-hint">用于区分主项复合 / 辅助分化 / 单关节孤立 / 热身拉伸</span>
-              </div>
-              <div className="form-control span-2">
-                <label>靶区细分（可多选）</label>
-                <div className="chip-row">
-                  {subOptions.map((s) => {
-                    const on = parseSubRegions(form.sub_region).includes(s)
-                    return (
-                      <button
-                        key={s}
-                        type="button"
-                        className={`chip-toggle ${on ? 'on' : ''}`}
-                        onClick={() =>
-                          setForm({ ...form, sub_region: toggleSubRegion(form.sub_region, s) })
-                        }
-                      >
-                        {s}
                       </button>
                     )
                   })}
@@ -757,8 +831,8 @@ export function ExerciseDetailPage() {
                   <option value="1">是 · 待修</option>
                 </select>
               </div>
-              <details className="form-control span-2 adv-taxonomy">
-                <summary>高级：生物力学动作模式（{form.movement_pattern || '未指定'}）</summary>
+              <div className="form-control span-2">
+                <label>生物力学动作模式</label>
                 <select
                   value={form.movement_pattern}
                   onChange={(e) => setForm({ ...form, movement_pattern: e.target.value })}
@@ -770,12 +844,12 @@ export function ExerciseDetailPage() {
                     </option>
                   ))}
                 </select>
-              </details>
+              </div>
             </div>
-          </div>
 
-          <div className="form-section">
-            <div className="form-title">关节风险（标「高」将在 AI 排课时自动为受伤用户避开）</div>
+            <div className="form-title" style={{ marginTop: 16 }}>
+              关节风险
+            </div>
             <div className="risk-grid edit">
               {JOINT_KEYS.map((joint) => (
                 <label key={joint} className={`risk-chip ${form.joint_stress[joint] || ''}`}>
@@ -798,10 +872,10 @@ export function ExerciseDetailPage() {
                 </label>
               ))}
             </div>
-          </div>
 
-          <div className="form-section">
-            <div className="form-title">动作步骤（H5 动作详情展示）</div>
+            <div className="form-title" style={{ marginTop: 16 }}>
+              动作步骤
+            </div>
             <div className="steps">
               {form.instructions.map((step, idx) => (
                 <div className="step" key={idx}>
@@ -815,38 +889,29 @@ export function ExerciseDetailPage() {
                     }}
                     placeholder={`第 ${idx + 1} 步`}
                   />
+                  <button
+                    type="button"
+                    className="step-del"
+                    title="删除此步"
+                    onClick={() => {
+                      const next = form.instructions.filter((_, i) => i !== idx)
+                      setForm({ ...form, instructions: next.length ? next : [''] })
+                    }}
+                  >
+                    ×
+                  </button>
                 </div>
               ))}
             </div>
-          </div>
-
-          <div className="form-section">
-            <div className="form-grid">
-              <div className="form-control">
-                <label>发力提示 · Cues（每行一条）</label>
-                <textarea
-                  value={form.cues}
-                  onChange={(e) => setForm({ ...form, cues: e.target.value })}
-                />
-              </div>
-              <div className="form-control">
-                <label>常见错误 · Mistakes（每行一条）</label>
-                <textarea
-                  value={form.mistakes}
-                  onChange={(e) => setForm({ ...form, mistakes: e.target.value })}
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="form-section">
-            <div className="form-title">口语别名（每行一个；改名后旧名会自动保留）</div>
-            <textarea
-              value={form.aliases}
-              onChange={(e) => setForm({ ...form, aliases: e.target.value })}
-              placeholder="平板卧推&#10;杠铃推胸"
-            />
-          </div>
+            <button
+              type="button"
+              className="secondary"
+              style={{ marginTop: 10 }}
+              onClick={() => setForm({ ...form, instructions: [...form.instructions, ''] })}
+            >
+              ＋ 新增一步
+            </button>
+          </details>
         </section>
       </div>
 
@@ -898,7 +963,12 @@ export function ExerciseDetailPage() {
               {[
                 { key: 'muscle', label: '主部位', cur: form.muscle || '空', next: aiDraftPreview.muscle },
                 { key: 'sub_region', label: '细分部位', cur: form.sub_region || '空', next: aiDraftPreview.sub_region },
-                { key: 'movement_pattern', label: '动作模式', cur: form.movement_pattern || '空', next: aiDraftPreview.movement_pattern },
+                {
+                  key: 'movement_pattern',
+                  label: '动作模式',
+                  cur: form.movement_pattern || '空',
+                  next: aiDraftPreview.movement_pattern,
+                },
                 { key: 'gear', label: '器械', cur: form.gear || '空', next: aiDraftPreview.gear },
                 { key: 'modality', label: '训练类型', cur: form.modality || '空', next: aiDraftPreview.modality },
                 {

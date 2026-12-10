@@ -678,6 +678,23 @@ export function deletePlanBlock(blockId: number) {
   })
 }
 
+export function mergePlanBlocks(planId: string, sourceBlockId: number, targetBlockId: number) {
+  return request<AdminPlanDetail>(
+    `/api/admin/plans/${encodeURIComponent(planId)}/blocks/${sourceBlockId}/merge`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ target_block_id: targetBlockId }),
+    },
+  )
+}
+
+export function reorderPlanExercises(blockId: number, exerciseIds: number[]) {
+  return request<AdminPlanBlock>(`/api/admin/plan-blocks/${blockId}/exercises/reorder`, {
+    method: 'POST',
+    body: JSON.stringify({ exercise_ids: exerciseIds }),
+  })
+}
+
 export function createPlanExercise(blockId: number, payload: AdminPlanExercisePayload) {
   return request<AdminPlanExercise>(`/api/admin/plan-blocks/${blockId}/exercises`, {
     method: 'POST',
@@ -1105,6 +1122,8 @@ export function attachStudioDemo(payload: {
   row_id?: string
   /** true=写入动作库 SKU；默认 false 只挂本计划/草稿行 */
   write_to_library?: boolean
+  /** 本计划挂示范时，若库内尚无示范则顺手补一条（不盖已有） */
+  fill_library_if_missing?: boolean
   /** 落在选区内时用作封面帧 */
   cover_sec?: number | null
 }) {
@@ -1113,6 +1132,8 @@ export function attachStudioDemo(payload: {
     exercise_id?: string | null
     row_id?: string | null
     write_to_library?: boolean
+    /** 本次是否因缺示范顺手补进了动作库 */
+    wrote_to_library?: boolean
     demo: { demo_url?: string; cover_url?: string }
   }>('/api/admin/studio/attach-demo', {
     method: 'POST',

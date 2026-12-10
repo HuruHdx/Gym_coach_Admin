@@ -8,7 +8,6 @@ const NAV = [
   { to: '/dashboard', label: '工作台' },
   { to: '/exercises', label: '动作库' },
   { to: '/plans', label: '计划模板' },
-  { to: '/media-pool', label: '媒体池' },
   { to: '/studio', label: '内容工坊' },
   { to: '/eval', label: '评测中心' },
 ]

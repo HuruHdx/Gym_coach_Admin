@@ -114,9 +114,19 @@ export function DashboardPage() {
                 <div className="panel-title">
                   H5 高优待补动作 <span className="panel-note">优先补「计划引用多 + 主力缺示范」</span>
                 </div>
-                <Link className="link-btn" to="/exercises?scope=active&coach_core=true&has_demo=false">
-                  看全部缺示范 →
-                </Link>
+                <div className="panel-head-links">
+                  {(data.totals?.core_missing_media ?? 0) > 0 ? (
+                    <Link
+                      className="link-btn soft-miss"
+                      to="/exercises?scope=active&coach_core=true&media_state=none"
+                    >
+                      看无图主力 ({data.totals?.core_missing_media}) →
+                    </Link>
+                  ) : null}
+                  <Link className="link-btn" to="/exercises?scope=active&coach_core=true&has_demo=false">
+                    看全部缺示范 →
+                  </Link>
+                </div>
               </div>
               {data.priority_todos?.length ? (
                 <table className="asset-table">

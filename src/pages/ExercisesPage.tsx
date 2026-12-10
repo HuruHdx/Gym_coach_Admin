@@ -125,6 +125,7 @@ export function ExercisesPage() {
   const query = useMemo(() => {
     const page = Math.max(1, Number(params.get('page') || 1) || 1)
     const sort = params.get('sort') || 'updated_desc'
+    const mediaState = params.get('media_state') || undefined
     return {
       q: params.get('q') || undefined,
       muscle: params.get('muscle') || undefined,
@@ -133,6 +134,7 @@ export function ExercisesPage() {
       coach_core: view.coachCore,
       needs_review: parseBoolParam(params.get('needs_review')),
       has_demo: parseBoolParam(params.get('has_demo')),
+      media_state: mediaState,
       scope: view.scope,
       sort,
       page,
@@ -325,6 +327,7 @@ export function ExercisesPage() {
             {query.gear ? ` · ${query.gear}` : ''}
             {view.scope === 'all' ? ' · 全库' : ''}
             {query.has_demo === false ? ' · 缺循环示范' : ''}
+            {query.media_state === 'none' ? ' · 仅看无图' : ''}
             {query.needs_review ? ' · 待复核' : ''}
             {total > 0 ? ` · 第 ${page}/${pageCount} 页` : ''}
           </div>
@@ -395,9 +398,28 @@ export function ExercisesPage() {
         <button
           type="button"
           className={`chip ${query.has_demo === false ? 'on' : ''}`}
-          onClick={() => patchFilters({ has_demo: query.has_demo === false ? null : 'false' })}
+          onClick={() =>
+            patchFilters(
+              query.has_demo === false
+                ? { has_demo: null }
+                : { has_demo: 'false', media_state: null },
+            )
+          }
         >
           缺循环示范
+        </button>
+        <button
+          type="button"
+          className={`chip ${query.media_state === 'none' ? 'on' : ''}`}
+          onClick={() =>
+            patchFilters(
+              query.media_state === 'none'
+                ? { media_state: null }
+                : { media_state: 'none', has_demo: null },
+            )
+          }
+        >
+          仅看无图
         </button>
         <button
           type="button"

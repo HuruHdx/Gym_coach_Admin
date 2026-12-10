@@ -18,7 +18,6 @@ import {
   mediaSrc,
   previewStudioClip,
   purgeStudioTaskSource,
-  pairStudioCues,
   quickCreateStudioExercise,
   reparseStudioTask,
   replaceStudioSource,
@@ -28,11 +27,9 @@ import {
   saveStudioDraft,
   skipStudioTranscribe,
   syncStudioPlan,
-  updateExercise,
   uploadStudioFallback,
   uploadStudioTaskCover,
   verifyStudioTaskVlm,
-  writeStudioCues,
   type AdminPlanListItem,
   type ExerciseListItem,
   type StudioCuePair,
@@ -474,10 +471,6 @@ function fmtMmss(sec: number | undefined | null) {
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
 }
 
-function fmtAnchor(sec: number | undefined | null) {
-  return `≈${fmtMmss(sec)}`
-}
-
 function fmtPrecise(sec: number) {
   const v = Math.max(0, sec)
   const m = Math.floor(v / 60)
@@ -496,10 +489,6 @@ function trafficOf(ex: StudioExerciseDraft): Traffic {
   if (ex.traffic === 'amber' || (ex.candidates && ex.candidates.length)) return 'amber'
   if (ex.traffic === 'red' || ex.traffic === 'amber' || ex.traffic === 'green') return ex.traffic
   return 'red'
-}
-
-function trafficText(t: Traffic) {
-  return t === 'red' ? '红点 · 库外/新建' : t === 'amber' ? '黄点 · 点选候选即可' : '绿点 · 已绑定'
 }
 
 function suspectReasonText(reason: string | null | undefined) {
@@ -522,21 +511,6 @@ function isChattySuspect(ex: StudioExerciseDraft) {
   return Boolean(ex.suspect) && String(ex.suspect_reason || '') === 'no_teach_clue'
 }
 
-function suspectBadgeShort(reason: string | null | undefined) {
-  switch (reason) {
-    case 'no_teach_clue':
-      return '闲聊'
-    case 'missing_evidence':
-      return '缺原话'
-    case 'overlap_or_out_of_order':
-      return '重叠'
-    case 'fallback_heuristic':
-      return '兜底'
-    default:
-      return '可疑'
-  }
-}
-
 /** 名字归一：去空白、小写，用于同名查重（展示仍用原文 + 部位/器械/编号区分） */
 function normExerciseName(name: string | null | undefined) {
   return String(name || '')
@@ -545,71 +519,45 @@ function normExerciseName(name: string | null | undefined) {
     .replace(/\s+/g, '')
 }
 
-function summarizeCuePairs(pairs: StudioCuePair[]) {
-  let replace = 0
-  let add = 0
-  let keep = 0
-  let result = 0
-  for (const p of pairs) {
-    const rel = String(p.relation || '')
-    const lib = String(p.library_cue || '').trim()
-    const draft = String(p.draft_cue || '').trim()
-    if (rel === 'replace') {
-      replace += 1
-      if (draft) result += 1
-    } else if (rel === 'add') {
-      add += 1
-      if (draft) result += 1
-    } else {
-      keep += 1
-      if (lib) result += 1
-    }
-  }
-  return { replace, add, keep, result_total: result }
+type RowActionState = 'clipped' | 'ready' | 'check' | 'nodemo' | 'unverified'
+
+function hasValidSnippet(ex: StudioExerciseDraft) {
+  const start = Number(ex.snippet?.start)
+  const end = Number(ex.snippet?.end)
+  return Number.isFinite(start) && Number.isFinite(end) && start < end
 }
 
-/** 只标示范/教学素材状态；绑定看圆点。文案要分清「本计划已切」vs「SKU 里碰巧有」 */
-function mediaTag(ex: StudioExerciseDraft): { label: string; cls: string; title?: string } | null {
-  if (ex.highlight_url || ex.attach_highlight) {
-    return {
-      label: ex.write_highlight_library ? '教学写库' : '本计划教学',
-      cls: 'ok',
-      title: ex.write_highlight_library
-        ? '带声教学视频已写入动作库 highlight_video 槽'
-        : '带声教学视频挂在本计划/草稿行，未改动作库',
-    }
-  }
-  switch (ex.media_status) {
+/** 清单行互斥状态：每行只归一档，绝不叠多套彩色标签 */
+function rowActionState(ex: StudioExerciseDraft): RowActionState {
+  const clipped = ex.media_status === 'clipped' || Boolean(ex.demo_url)
+  if (clipped) return 'clipped'
+  const suspect = Boolean(ex.suspect)
+  const verdict = ex.vlm_verdict
+  if (!suspect && verdict === 'green' && hasValidSnippet(ex)) return 'ready'
+  if (verdict === 'yellow' || suspect || (verdict === 'green' && !hasValidSnippet(ex))) return 'check'
+  if (verdict === 'red') return 'nodemo'
+  return 'unverified'
+}
+
+function rowActionMeta(ex: StudioExerciseDraft): { state: RowActionState; label: string; cls: string; title: string } {
+  const state = rowActionState(ex)
+  const tips = [
+    (ex.vlm_reason || '').trim(),
+    ex.suspect ? suspectReasonText(ex.suspect_reason) : '',
+  ].filter(Boolean)
+  const tip = tips.join(' · ')
+  switch (state) {
     case 'clipped':
-      return {
-        label: '本计划已切',
-        cls: 'ok',
-        title: '示范已挂在本计划/草稿行，默认不盖动作库',
-      }
-    case 'library':
-      return {
-        label: 'SKU已有',
-        cls: 'mute',
-        title: '绑定的动作库里已有示范；本计划仍可不切，也不等于已写入库',
-      }
-    case 'pending_sku':
-      return { label: '未绑库', cls: 'red', title: '可不绑：要点/示范可只跟本计划' }
-    case 'uncut':
-      return ex.exercise_id
-        ? { label: '待切示范', cls: 'mute', title: '已绑库但本计划还没切示范' }
-        : { label: '未绑库', cls: 'red', title: '可不绑：要点/示范可只跟本计划' }
+      return { state, label: '✓ 已切片', cls: 'clipped', title: tip || '示范已挂本计划' }
+    case 'ready':
+      return { state, label: '待切片', cls: 'ready', title: tip || '视觉通过，可一键切' }
+    case 'check':
+      return { state, label: '! 需确认', cls: 'check', title: tip || '需人工复核后再切' }
+    case 'nodemo':
+      return { state, label: '无示范', cls: 'nodemo', title: tip || '视觉判定无标准示范' }
     default:
-      if (!ex.exercise_id) return { label: '未绑库', cls: 'red' }
-      return null
+      return { state, label: '未校验', cls: 'unverified', title: tip || '尚未跑 VLM' }
   }
-}
-
-function vlmBadge(ex: StudioExerciseDraft): { label: string; cls: string; title: string } | null {
-  const reason = (ex.vlm_reason || '').trim()
-  if (ex.vlm_verdict === 'green') return { label: '视觉通过', cls: 'ok', title: reason || '视觉通过' }
-  if (ex.vlm_verdict === 'yellow') return { label: '视觉存疑', cls: 'amber', title: reason || '视觉存疑' }
-  if (ex.vlm_verdict === 'red') return { label: '无标准示范', cls: 'red', title: reason || '无标准示范' }
-  return null
 }
 
 function setsText(ex: StudioExerciseDraft) {
@@ -765,7 +713,6 @@ export function StudioPage() {
   const [clipMeta, setClipMeta] = useState<Record<string, { demo?: string; cover?: string }>>({})
   const [clipPins, setClipPins] = useState<Record<string, { demo?: string; cover?: string }>>({})
   const [highlightPins, setHighlightPins] = useState<Record<string, { highlight?: string; cover?: string }>>({})
-  const [demoPickOpen, setDemoPickOpen] = useState(false)
   const [highlightPickOpen, setHighlightPickOpen] = useState(false)
   const [pickRowId, setPickRowId] = useState<string>('')
   const [pickSwapOpen, setPickSwapOpen] = useState(false)
@@ -776,8 +723,15 @@ export function StudioPage() {
   const [showTranscript, setShowTranscript] = useState(false)
   const [planInfoOpen, setPlanInfoOpen] = useState(false)
   const [activeBlockIdx, setActiveBlockIdx] = useState(-1)
-  /** 只看可疑（与红黄绿灯独立） */
-  const [suspectOnly, setSuspectOnly] = useState(false)
+  /** 清单状态筛选；unverified 只出现在「全部」 */
+  type ListFilter = 'all' | 'check' | 'ready' | 'nodemo' | 'clipped'
+  const [listFilter, setListFilter] = useState<ListFilter>('all')
+  /** 一键切 / 切出示范：缺示范时顺手补库（不盖已有） */
+  const [autoFillLibrary, setAutoFillLibrary] = useState(true)
+  const [batchClipProgress, setBatchClipProgress] = useState<{ done: number; total: number } | null>(null)
+  const [selLooping, setSelLooping] = useState(false)
+  const [rightMoreOpen, setRightMoreOpen] = useState(false)
+  const [selMoreOpen, setSelMoreOpen] = useState(false)
   /** 默认折叠「疑似闲聊提及」；展开后才进清单 */
   const [showChattySuspects, setShowChattySuspects] = useState(false)
   const [appendPlanId, setAppendPlanId] = useState('')
@@ -794,15 +748,9 @@ export function StudioPage() {
   const [skipSubtitle, setSkipSubtitle] = useState<Record<number, boolean>>({})
   const [showWhisperHelp, setShowWhisperHelp] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
-  /** 方案 A：要领对比抽屉（与左侧队列 drawer 分开） */
+  /** 动作详情抽屉（与左侧队列 drawer 分开） */
   const [cueDrawerRowId, setCueDrawerRowId] = useState<string | null>(null)
   const [cuePairs, setCuePairs] = useState<StudioCuePair[]>([])
-  const [cuePairDegraded, setCuePairDegraded] = useState(false)
-  /** 要点落点：默认只本计划；选「写入库」才展开 SKU / 对照表 */
-  const [cueSaveTarget, setCueSaveTarget] = useState<'plan' | 'library'>('plan')
-  /** 配对加载中：只用局部态，避免整页 busy 闪一下 */
-  const [cuePairLoading, setCuePairLoading] = useState(false)
-  const [renameBusy, setRenameBusy] = useState(false)
 
   // 抽屉内：已绑则收起；点「不对，重选」再展开相关列表
   const [bindFilter, setBindFilter] = useState('')
@@ -970,9 +918,9 @@ export function StudioPage() {
     }
   }, [bindFilter, cueDrawerRowId])
 
-  // 切片入库弹窗：原地搜库换绑
+  // 教学视频弹窗：原地搜库换绑
   useEffect(() => {
-    if ((!demoPickOpen && !highlightPickOpen) || !pickSwapOpen) {
+    if (!highlightPickOpen || !pickSwapOpen) {
       setPickSearchHits([])
       return
     }
@@ -995,23 +943,11 @@ export function StudioPage() {
       alive = false
       window.clearTimeout(timer)
     }
-  }, [demoPickOpen, highlightPickOpen, pickSwapOpen, pickSearchQ])
+  }, [highlightPickOpen, pickSwapOpen, pickSearchQ])
 
   /* ── 派生数据 ── */
 
   const rows = useMemo(() => flatRows(draft), [draft])
-
-  // 示范弹窗：滚到当前动作（清单里正在看的那条）
-  // 注：未绑库时允许停在「写入库」以便展开 SKU；勿再强制打回本计划（否则 tab 像点不动）
-  useEffect(() => {
-    if (!demoPickOpen || !activeRowId) return
-    const t = window.setTimeout(() => {
-      document
-        .querySelector<HTMLElement>(`[data-demo-pick-id="${activeRowId}"]`)
-        ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-    }, 40)
-    return () => window.clearTimeout(t)
-  }, [demoPickOpen, activeRowId])
 
   useEffect(() => {
     if (!highlightPickOpen || !activeRowId) return
@@ -1023,25 +959,43 @@ export function StudioPage() {
     return () => window.clearTimeout(t)
   }, [highlightPickOpen, activeRowId])
 
-  const suspectCount = useMemo(() => rows.filter((r) => Boolean(r.ex.suspect)).length, [rows])
   const blockRows = useMemo(
     () => (activeBlockIdx < 0 ? rows : rows.filter((r) => r.block === activeBlockIdx)),
     [rows, activeBlockIdx],
   )
   const chattyRows = useMemo(() => blockRows.filter((r) => isChattySuspect(r.ex)), [blockRows])
   const chattySuspectCount = chattyRows.length
-  const visibleRows = useMemo(() => {
-    let list = blockRows
-    if (suspectOnly) {
-      list = list.filter((r) => Boolean(r.ex.suspect))
-    } else {
-      // 闲聊单独挂在折叠条下方展开，不混进主清单末尾
-      list = list.filter((r) => !isChattySuspect(r.ex))
+  /** 当前板块主清单（排除闲聊折叠）；状态筛选在此之上再滤 */
+  const blockListRows = useMemo(
+    () => blockRows.filter((r) => !isChattySuspect(r.ex)),
+    [blockRows],
+  )
+  const statusCounts = useMemo(() => {
+    const counts = { all: blockListRows.length, check: 0, ready: 0, nodemo: 0, clipped: 0, unverified: 0 }
+    for (const r of blockListRows) {
+      const st = rowActionState(r.ex)
+      if (st === 'check') counts.check += 1
+      else if (st === 'ready') counts.ready += 1
+      else if (st === 'nodemo') counts.nodemo += 1
+      else if (st === 'clipped') counts.clipped += 1
+      else counts.unverified += 1
     }
-    return [...list].sort((a, b) => Number(Boolean(b.ex.suspect)) - Number(Boolean(a.ex.suspect)))
-  }, [blockRows, suspectOnly])
+    return counts
+  }, [blockListRows])
+  const visibleRows = useMemo(() => {
+    if (listFilter === 'all') return blockListRows
+    return blockListRows.filter((r) => rowActionState(r.ex) === listFilter)
+  }, [blockListRows, listFilter])
+  /** 一键切目标：板块全部 ready，不受状态 pill 影响 */
+  const readyClipRows = useMemo(
+    () => blockListRows.filter((r) => rowActionState(r.ex) === 'ready'),
+    [blockListRows],
+  )
   const pendingAll = useMemo(() => rows.filter((r) => trafficOf(r.ex) !== 'green').length, [rows])
-  const clippedCount = useMemo(() => rows.filter((r) => r.ex.media_status === 'clipped').length, [rows])
+  const clippedCount = useMemo(
+    () => rows.filter((r) => r.ex.media_status === 'clipped' || Boolean(r.ex.demo_url)).length,
+    [rows],
+  )
 
   const isExerciseOnly = task?.mode === 'exercise_only' || draft.mode === 'exercise_only'
   const composeCandidates = useMemo(
@@ -1280,6 +1234,7 @@ export function StudioPage() {
     selLoopRef.current = false
     playUntilRef.current = null
     playRangeRef.current = null
+    setSelLooping(false)
   }
 
   function lockZoomAround(range: { start: number; end: number }) {
@@ -1743,23 +1698,6 @@ export function StudioPage() {
     return true
   }
 
-  function openDemoPick() {
-    if (!sel) {
-      toast.err('先在波形上拖一段选区')
-      return
-    }
-    if (!assertDemoDuration(sel)) return
-    if (!rows.length) {
-      toast.err('还没有动作清单')
-      return
-    }
-    const target = rows.find((r) => r.ex.id === activeRowId) || rows[0]
-    setPickRowId(target.ex.id)
-    setPickSwapOpen(false)
-    setPickSearchQ(target.ex.spoken_name || target.ex.exercise_name || '')
-    setDemoPickOpen(true)
-  }
-
   /** 示范落点：未绑/失效不能写库；已绑要区分库里有没有示范 */
   function demoRowLibState(ex: StudioExerciseDraft): {
     kind: 'unbound' | 'stale' | 'bound'
@@ -1780,32 +1718,6 @@ export function StudioPage() {
       skuName: ex.exercise_name || `ID ${ex.exercise_id}`,
       hasDemo: hasDemo === true ? true : hasDemo === false ? false : undefined,
     }
-  }
-
-  async function attachDemoToRow(r: Row, writeToLibrary: boolean) {
-    if (!sel || !assertDemoDuration(sel)) return
-    const lib = demoRowLibState(r.ex)
-    const toLibrary = Boolean(isExerciseOnly || writeToLibrary)
-    if (toLibrary && !isExerciseOnly) {
-      if (lib.kind === 'stale') {
-        toast.err('原绑定已失效，请在清单重新绑到库里的动作')
-        return
-      }
-      if (lib.kind === 'unbound') {
-        toast.err('还没对应库动作。先绑已有 SKU，或到详情新建，再写入库')
-        return
-      }
-    }
-    setDemoPickOpen(false)
-    setActiveRowId(r.ex.id)
-    await onAttachDemoNow(
-      {
-        ...r.ex,
-        snippet: { ...r.ex.snippet, start: sel.start, end: sel.end },
-        attach_demo: true,
-      },
-      { writeToLibrary: toLibrary, skuHasDemo: lib.kind === 'bound' ? lib.hasDemo : undefined },
-    )
   }
 
   function assertHighlightDuration(range: { start: number; end: number } | null = sel): boolean {
@@ -1931,17 +1843,9 @@ export function StudioPage() {
     )
   }
 
-  async function quickBindAndAttach(
-    r: Row,
-    kind: 'demo' | 'highlight',
-    mode: 'candidate' | 'create',
-  ) {
-    if (kind === 'demo') {
-      if (!sel || !assertDemoDuration(sel)) return
-    } else {
-      const range = ensureHighlightSel()
-      if (!range || !assertHighlightDuration(range)) return
-    }
+  async function quickBindAndAttach(r: Row, mode: 'candidate' | 'create') {
+    const range = ensureHighlightSel()
+    if (!range || !assertHighlightDuration(range)) return
     let boundPatch: Partial<StudioExerciseDraft> | null = null
     if (mode === 'candidate') {
       const top = r.ex.candidates?.[0]
@@ -1960,41 +1864,20 @@ export function StudioPage() {
     }
     const mergedEx: StudioExerciseDraft = { ...r.ex, ...boundPatch }
     setActiveRowId(r.ex.id)
-    if (kind === 'demo') {
-      setDemoPickOpen(false)
-      await onAttachDemoNow(
-        {
-          ...mergedEx,
-          snippet: { ...mergedEx.snippet, start: sel!.start, end: sel!.end },
-          attach_demo: true,
-        },
-        { writeToLibrary: true, skuHasDemo: mode === 'create' ? false : skuHasDemo(r.ex.candidates?.[0]) },
-      )
-    } else {
-      const range = ensureHighlightSel()!
-      setHighlightPickOpen(false)
-      await onAttachHighlightNow(
-        {
-          ...mergedEx,
-          highlight_snippet: { start: range.start, end: range.end },
-          attach_highlight: true,
-        },
-        { writeToLibrary: true, skuHasHighlight: mode === 'create' ? false : skuHasHighlight(r.ex.candidates?.[0]) },
-      )
-    }
+    setHighlightPickOpen(false)
+    await onAttachHighlightNow(
+      {
+        ...mergedEx,
+        highlight_snippet: { start: range.start, end: range.end },
+        attach_highlight: true,
+      },
+      { writeToLibrary: true, skuHasHighlight: mode === 'create' ? false : skuHasHighlight(r.ex.candidates?.[0]) },
+    )
   }
 
-  async function bindAndAttachExercise(
-    r: Row,
-    kind: 'demo' | 'highlight',
-    hit: StudioMatchCandidate | ExerciseListItem,
-  ) {
-    if (kind === 'demo') {
-      if (!sel || !assertDemoDuration(sel)) return
-    } else {
-      const range = ensureHighlightSel()
-      if (!range || !assertHighlightDuration(range)) return
-    }
+  async function bindAndAttachExercise(r: Row, hit: StudioMatchCandidate | ExerciseListItem) {
+    const range = ensureHighlightSel()
+    if (!range || !assertHighlightDuration(range)) return
     adoptCandidate(r.ex, hit)
     const mergedEx: StudioExerciseDraft = {
       ...r.ex,
@@ -2004,28 +1887,15 @@ export function StudioPage() {
     }
     setActiveRowId(r.ex.id)
     setPickSwapOpen(false)
-    if (kind === 'demo') {
-      setDemoPickOpen(false)
-      await onAttachDemoNow(
-        {
-          ...mergedEx,
-          snippet: { ...mergedEx.snippet, start: sel!.start, end: sel!.end },
-          attach_demo: true,
-        },
-        { writeToLibrary: true, skuHasDemo: skuHasDemo(hit) },
-      )
-    } else {
-      const range = ensureHighlightSel()!
-      setHighlightPickOpen(false)
-      await onAttachHighlightNow(
-        {
-          ...mergedEx,
-          highlight_snippet: { start: range.start, end: range.end },
-          attach_highlight: true,
-        },
-        { writeToLibrary: true, skuHasHighlight: skuHasHighlight(hit) },
-      )
-    }
+    setHighlightPickOpen(false)
+    await onAttachHighlightNow(
+      {
+        ...mergedEx,
+        highlight_snippet: { start: range.start, end: range.end },
+        attach_highlight: true,
+      },
+      { writeToLibrary: true, skuHasHighlight: skuHasHighlight(hit) },
+    )
   }
 
   function mergeBlocksToSingle() {
@@ -2140,7 +2010,9 @@ export function StudioPage() {
     const next = { start: target.start, end: target.end }
     playRangeRef.current = next
     playUntilRef.current = next.end
-    selLoopRef.current = opts?.loop !== false
+    const looping = opts?.loop !== false
+    selLoopRef.current = looping
+    setSelLooping(looping)
     ignorePauseRef.current = true
     el.muted = true
     el.currentTime = next.start
@@ -2447,16 +2319,6 @@ export function StudioPage() {
     }
   }
 
-  function clipRangeFor(ex: StudioExerciseDraft): { start: number; end: number } | null {
-    if (sel && sel.end - sel.start >= 0.5) return sel
-    if (ex.snippet?.start != null && ex.snippet?.end != null) {
-      const start = Number(ex.snippet.start)
-      const end = Number(ex.snippet.end)
-      if (end > start) return { start, end }
-    }
-    return null
-  }
-
   function clipHighlightRangeFor(ex: StudioExerciseDraft): { start: number; end: number } | null {
     if (sel && sel.end - sel.start >= HIGHLIGHT_MIN_SEC - 0.01) return sel
     if (ex.highlight_snippet?.start != null && ex.highlight_snippet?.end != null) {
@@ -2467,36 +2329,43 @@ export function StudioPage() {
     return ensureHighlightSel()
   }
 
-  async function onAttachDemoNow(
+  /**
+   * 切示范共用入口。须显式传入 range，避免批量时被全局 sel 污染。
+   * 成功后把 range 写回本地 snippet，供「覆盖库示范」复用。
+   */
+  async function runAttachDemo(
     ex: StudioExerciseDraft,
-    opts?: { writeToLibrary?: boolean; skuHasDemo?: boolean },
-  ) {
-    if (activeId == null) return
+    range: { start: number; end: number },
+    opts?: {
+      writeToLibrary?: boolean
+      fillLibraryIfMissing?: boolean
+      skuHasDemo?: boolean
+      confirmOverwrite?: boolean
+      quietToast?: boolean
+      manageBusy?: boolean
+    },
+  ): Promise<{ ok: boolean; wroteToLibrary?: boolean }> {
+    if (activeId == null) return { ok: false }
     const writeToLibrary = Boolean(opts?.writeToLibrary) || isExerciseOnly
+    const fillLibraryIfMissing = !writeToLibrary && Boolean(opts?.fillLibraryIfMissing)
     let exerciseId = ex.exercise_id
     if (writeToLibrary) {
       if (!exerciseId) {
         if (!isExerciseOnly) {
-          toast.err('写入动作库前请先绑已有动作，或点行内新建')
-          return
+          toast.err('写入动作库前请先绑已有动作，或点详情新建')
+          return { ok: false }
         }
-        // 仅「动作素材」模式允许切片时顺手新建 SKU
         const created = await onQuickCreate({ ...ex, media_status: 'uncut' })
         exerciseId = created?.exercise_id || null
-        if (!exerciseId) return
+        if (!exerciseId) return { ok: false }
       }
       if (ex.sku_missing) {
         toast.err('原绑定已失效，请重新绑库后再写入库')
-        return
+        return { ok: false }
       }
     }
-    const range = clipRangeFor(ex)
-    if (!range) {
-      toast.err(`请先拖出 ${DEMO_MIN_SEC}～${DEMO_MAX_SEC} 秒选区`)
-      return
-    }
-    if (!assertDemoDuration(range)) return
-    if (writeToLibrary) {
+    if (!assertDemoDuration(range)) return { ok: false }
+    if (writeToLibrary && opts?.confirmOverwrite !== false) {
       const label = ex.exercise_name || ex.spoken_name || '该动作'
       const hasDemo = opts?.skuHasDemo
       const ok = window.confirm(
@@ -2506,13 +2375,16 @@ export function StudioPage() {
             ? `「${label}」库里还没有示范，把这段补进去？`
             : `把「${label}」的示范写入动作库？若 SKU 已有示范会被盖掉。`,
       )
-      if (!ok) return
+      if (!ok) return { ok: false }
     }
-    setBusy(true)
+    const manageBusy = opts?.manageBusy !== false
+    if (manageBusy) setBusy(true)
     try {
       const cover = ex.cover_sec
-      const coverInRange =
+      const coverSec =
         cover != null && Number.isFinite(Number(cover)) && Number(cover) >= range.start && Number(cover) <= range.end
+          ? Number(cover)
+          : undefined
       const res = await attachStudioDemo({
         task_id: activeId,
         exercise_id: exerciseId || undefined,
@@ -2520,42 +2392,114 @@ export function StudioPage() {
         end: range.end,
         row_id: ex.id,
         write_to_library: writeToLibrary,
-        ...(coverInRange ? { cover_sec: Number(cover) } : {}),
+        ...(fillLibraryIfMissing ? { fill_library_if_missing: true } : {}),
+        ...(coverSec != null ? { cover_sec: coverSec } : {}),
       })
       const demoUrl = mediaSrc(res.demo?.demo_url || null) || undefined
       const coverUrl = mediaSrc(res.demo?.cover_url || null) || undefined
       if (!demoUrl && !coverUrl) {
         throw new Error('切片成功但没返回文件地址，请检查 ffmpeg / 存储')
       }
+      const wroteToLibrary = Boolean(res.wrote_to_library) || writeToLibrary
       const pin = { demo: demoUrl, cover: coverUrl }
       const patch: Partial<StudioExerciseDraft> = {
         ...(exerciseId ? { exercise_id: exerciseId } : {}),
         attach_demo: true,
         replace_demo: writeToLibrary,
-        write_library: writeToLibrary,
+        write_library: writeToLibrary || wroteToLibrary,
         media_status: 'clipped',
         demo_url: res.demo?.demo_url || null,
         demo_cover_url: res.demo?.cover_url || null,
         snippet: { ...ex.snippet, start: range.start, end: range.end },
       }
-      // 用最新草稿快照，避免闭包旧 draft 把别的编辑盖掉
       const patched = mapRows(draftRef.current, ex.id, patch)
       setDraft(patched)
       clipPinsRef.current = { ...clipPinsRef.current, [ex.id]: pin }
       setClipPins((p) => ({ ...p, [ex.id]: pin }))
       setClipMeta((p) => ({ ...p, [ex.id]: pin }))
-      // 预览加时间戳防浏览器沿用旧博主同路径缓存（虽已换 token，双保险）
       if (demoUrl) setPreviewUrl(`${demoUrl}${demoUrl.includes('?') ? '&' : '?'}v=${Date.now()}`)
-      // 后端已按 row_id 写回；再 quiet 存一次，防前端草稿与列表不同步
       await onSaveDraft(patched, true)
-      toast.ok(
-        writeToLibrary
-          ? `「${ex.spoken_name || ex.exercise_name || '该动作'}」已写入动作库`
-          : `「${ex.spoken_name || ex.exercise_name || '该动作'}」示范已挂到本计划`,
-      )
+      if (!opts?.quietToast) {
+        toast.ok(
+          writeToLibrary
+            ? `「${ex.spoken_name || ex.exercise_name || '该动作'}」已写入动作库`
+            : wroteToLibrary
+              ? `「${ex.spoken_name || ex.exercise_name || '该动作'}」已挂本计划，并顺手补入动作库`
+              : `「${ex.spoken_name || ex.exercise_name || '该动作'}」示范已挂到本计划`,
+        )
+      }
+      return { ok: true, wroteToLibrary }
     } catch (err: unknown) {
-      toast.err(err instanceof Error ? err.message : '写入示范失败')
+      if (!opts?.quietToast) toast.err(err instanceof Error ? err.message : '写入示范失败')
+      return { ok: false }
     } finally {
+      if (manageBusy) setBusy(false)
+    }
+  }
+
+  async function onClipActiveRow() {
+    if (!sel) {
+      toast.err('先在波形上拖一段选区')
+      return
+    }
+    if (!assertDemoDuration(sel)) return
+    const target = rows.find((r) => r.ex.id === activeRowId)
+    if (!target) {
+      toast.err('请先在右侧点选一行动作')
+      return
+    }
+    await runAttachDemo(target.ex, sel, {
+      writeToLibrary: false,
+      fillLibraryIfMissing: autoFillLibrary,
+    })
+  }
+
+  async function onBatchClipReady() {
+    const targets = readyClipRows
+    if (!targets.length) {
+      toast.err('当前没有待切片动作')
+      return
+    }
+    if (activeId == null) return
+    setBusy(true)
+    setBatchClipProgress({ done: 0, total: targets.length })
+    let okN = 0
+    let fillN = 0
+    let failN = 0
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        const r = targets[i]
+        // 取最新草稿行（前面成功可能已改 draft）
+        const fresh =
+          flatRows(draftRef.current).find((x) => x.ex.id === r.ex.id)?.ex || r.ex
+        const start = Number(fresh.snippet?.start)
+        const end = Number(fresh.snippet?.end)
+        if (!(Number.isFinite(start) && Number.isFinite(end) && start < end)) {
+          failN += 1
+          setBatchClipProgress({ done: i + 1, total: targets.length })
+          continue
+        }
+        const res = await runAttachDemo(
+          fresh,
+          { start, end },
+          {
+            writeToLibrary: false,
+            fillLibraryIfMissing: autoFillLibrary,
+            quietToast: true,
+            manageBusy: false,
+          },
+        )
+        if (res.ok) {
+          okN += 1
+          if (res.wroteToLibrary) fillN += 1
+        } else failN += 1
+        setBatchClipProgress({ done: i + 1, total: targets.length })
+      }
+      const fillPart = fillN ? `（顺手补入动作库 ${fillN} 条）` : ''
+      const failPart = failN ? `，失败 ${failN} 条` : ''
+      toast.ok(`已切 ${okN}/${targets.length} 条${fillPart}${failPart}`)
+    } finally {
+      setBatchClipProgress(null)
       setBusy(false)
     }
   }
@@ -2694,11 +2638,23 @@ export function StudioPage() {
           toast.err(err instanceof Error ? err.message : '别名未写入')
         })
     }
-    // 抽屉已开：若正在「写入库」，绑完拉对照；否则保持本计划编辑
-    if (cueDrawerRowId === ex.id) {
-      setBindPickerOpen(false)
-      if (cueSaveTarget === 'library') void refreshCuePairs(next)
-    }
+    if (cueDrawerRowId === ex.id) setBindPickerOpen(false)
+  }
+
+  function unbindExercise(ex: StudioExerciseDraft) {
+    if (!ex.exercise_id) return
+    if (!window.confirm(`解除「${ex.exercise_name || ex.spoken_name || '该动作'}」与动作库的关联？`)) return
+    patchExercise(ex.id, {
+      exercise_id: null,
+      exercise_name: null,
+      traffic: 'red',
+      match_score: undefined,
+      match_confidence: undefined,
+      sku_missing: false,
+      media_status: ex.media_status === 'clipped' || ex.demo_url ? 'clipped' : 'pending_sku',
+    })
+    setBindPickerOpen(false)
+    toast.ok('已解除关联')
   }
 
   function draftCuePreviewPairs(ex: StudioExerciseDraft): StudioCuePair[] {
@@ -2728,102 +2684,33 @@ export function StudioPage() {
     return out
   }
 
-  function applyAllVideoReplace() {
-    setCuePairs((prev) =>
-      prev.map((p) => {
-        const draft = String(p.draft_cue || '').trim()
-        const lib = String(p.library_cue || '').trim()
-        if (draft && lib) return { ...p, relation: 'replace' as const, pending: false }
-        if (draft) return { ...p, relation: 'add' as const, pending: false }
-        return p
-      }),
-    )
-  }
-
-  function setCuePairRelation(index: number, relation: string) {
-    setCuePairs((prev) =>
-      prev.map((p, i) => (i === index ? { ...p, relation, pending: false } : p)),
-    )
-  }
-
   function cueTextsFromPairs(kind: 'cue' | 'mistake'): StudioEvidenceLine[] {
     const out: StudioEvidenceLine[] = []
     for (const p of cuePairs) {
       const k = String(p.kind || 'cue') === 'mistake' ? 'mistake' : 'cue'
       if (k !== kind) continue
-      const rel = String(p.relation || 'add')
-      const draft = String(p.draft_cue || '').trim()
-      const lib = String(p.library_cue || '').trim()
-      let text = ''
-      if (rel === 'keep') text = lib || draft
-      else text = draft || (rel === 'replace' ? '' : lib)
+      const text = String(p.draft_cue || '').trim()
       if (!text) continue
       out.push({ text: text.slice(0, 120) })
     }
     return out
   }
 
-  async function persistCuesToPlanDraft(ex: StudioExerciseDraft, cueMode: string) {
-    const nextCues = cueTextsFromPairs('cue')
-    const nextMistakes = cueTextsFromPairs('mistake')
-    if (!nextCues.length && !nextMistakes.length) {
-      toast.err('没有可保存的要点/易错')
-      return null
-    }
-    const nextDraft = mapRows(draft, ex.id, {
-      cues: nextCues,
-      mistakes: nextMistakes,
-      cue_mode: cueMode,
-    })
-    setDraft(nextDraft)
-    const saved = await saveStudioDraft(activeId!, nextDraft)
-    setTask(saved)
-    return { nextCues, nextMistakes, nextDraft }
-  }
-
   async function saveCues(ex: StudioExerciseDraft) {
     if (activeId == null) return
-    const target = cueSaveTarget === 'library' && ex.exercise_id ? 'library' : 'plan'
-    const skuLabel = ex.exercise_name || ex.spoken_name || '该动作'
-    if (target === 'library') {
-      if (
-        !window.confirm(
-          `写入动作库「${skuLabel}」？\n会盖掉该 SKU 现有要领；本计划也会同步保留一份。`,
-        )
-      ) {
-        return
-      }
-    }
+    const nextCues = cueTextsFromPairs('cue')
+    const nextMistakes = cueTextsFromPairs('mistake')
     setBusy(true)
     try {
-      if (target === 'library') {
-        const res = await writeStudioCues({
-          task_id: activeId,
-          row_id: ex.id,
-          cue_mode: 'replace',
-          pairs: cuePairs,
-          exercise_id: ex.exercise_id,
-        })
-        if (!res.ok) {
-          toast.err(res.message || res.reason || '未写入')
-          return
-        }
-        const persisted = await persistCuesToPlanDraft(ex, 'replace')
-        if (!persisted) return
-        patchExercise(ex.id, {
-          cue_mode: 'replace',
-          cues: persisted.nextCues,
-          mistakes: persisted.nextMistakes,
-          cues_library_backup:
-            (res.backup as StudioExerciseDraft['cues_library_backup']) ||
-            ex.cues_library_backup,
-        })
-        toast.ok(`已写入「${skuLabel}」动作库，本计划已同步`)
-        return
-      }
-      const persisted = await persistCuesToPlanDraft(ex, 'plan')
-      if (!persisted) return
-      toast.ok('已保存到本计划（未改动作库）')
+      const nextDraft = mapRows(draft, ex.id, {
+        cues: nextCues,
+        mistakes: nextMistakes,
+        cue_mode: 'plan',
+      })
+      setDraft(nextDraft)
+      const saved = await saveStudioDraft(activeId, nextDraft)
+      setTask(saved)
+      toast.ok('已保存到本计划')
     } catch (err: unknown) {
       toast.err(err instanceof Error ? err.message : '保存失败')
     } finally {
@@ -2831,75 +2718,17 @@ export function StudioPage() {
     }
   }
 
-  async function refreshCuePairs(ex: StudioExerciseDraft, opts?: { quiet?: boolean }) {
-    if (!ex.exercise_id || activeId == null) {
-      setCuePairs(draftCuePreviewPairs(ex))
-      setCuePairDegraded(false)
-      setCuePairLoading(false)
-      return
-    }
-    setCuePairLoading(true)
-    try {
-      const res = await pairStudioCues({
-        task_id: activeId,
-        row_id: ex.id,
-        exercise_id: ex.exercise_id,
-      })
-      const pairs = res.pairs || []
-      const fallback = draftCuePreviewPairs(ex)
-      setCuePairs(pairs.length ? pairs : fallback)
-      setCuePairDegraded(Boolean(res.degraded))
-      if (opts?.quiet) return
-      if (res.degraded) toast.err('自动配对超时，请人工点选每条「处理」')
-      else if ((res as { engine?: string }).engine === 'ai_suggest') {
-        toast.ok('视频未讲要领，已按动作名补了几条')
-      }
-    } catch (err: unknown) {
-      setCuePairDegraded(true)
-      if (!opts?.quiet) {
-        toast.err(err instanceof Error ? err.message : '配对失败，可人工填写')
-      }
-    } finally {
-      setCuePairLoading(false)
-    }
-  }
-
   async function openCueDrawer(ex: StudioExerciseDraft) {
     setCueDrawerRowId(ex.id)
     setActiveRowId(ex.id)
     setBindFilter(ex.spoken_name || ex.exercise_name || '')
-    setBindPickerOpen(false)
-    setCueSaveTarget('plan')
-    // 先立刻展示口播抽出，避免空白再整块闪出对照表
+    setBindPickerOpen(!ex.exercise_id)
     setCuePairs(draftCuePreviewPairs(ex))
-    setCuePairDegraded(false)
-    setCuePairLoading(false)
-    // 预拉库对照（静默）；选「写入库」时用，不挡当前编辑
-    if (ex.exercise_id && activeId != null) {
-      void refreshCuePairs(ex, { quiet: true })
-    }
-  }
-
-  function selectCueSaveTarget(ex: StudioExerciseDraft, target: 'plan' | 'library') {
-    setCueSaveTarget(target)
-    if (target !== 'library') {
-      setBindPickerOpen(false)
-      return
-    }
-    if (!ex.exercise_id) {
-      setBindPickerOpen(true)
-      setBindFilter(ex.spoken_name || ex.exercise_name || '')
-      return
-    }
-    void refreshCuePairs(ex)
   }
 
   function closeCueDrawer() {
     setCueDrawerRowId(null)
     setCuePairs([])
-    setCuePairDegraded(false)
-    setCuePairLoading(false)
-    setCueSaveTarget('plan')
     setBindPickerOpen(false)
   }
 
@@ -3421,34 +3250,18 @@ export function StudioPage() {
           </div>
         ) : null}
 
-        <div className="track">
-          <div className="track-label">
-            <span className="dot green" />
-            {draft.parse_engine === 'llm' ? '动作锚点 · DeepSeek 抽取' : '动作锚点'}
-            <em>
-              {draft.parse_engine === 'heuristic'
-                ? '（当前是启发式，不是 LLM；可点「重新拆动作」）'
-                : '（≈ 正式讲/做该动作附近，不是片头报菜名）'}
-            </em>
-          </div>
-          {anchors.length ? (
-            <div className="chips">
-              {anchors.map(({ r, at }) => (
-                <button
-                  key={r.ex.id}
-                  type="button"
-                  className={`chip ${trafficOf(r.ex)}${r.ex.id === activeRowId ? ' on' : ''}`}
-                  onClick={() => focusRow(r.ex)}
-                >
-                  <span className="num">{fmtAnchor(at)}</span> {r.ex.spoken_name || r.ex.exercise_name || '未命名'}
-                  <span className="num"> {setsText(r.ex)}</span>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <p className="track-empty">还没有动作锚点。有字幕后点「重新拆动作」。 </p>
-          )}
-        </div>
+        {(() => {
+          const activeEx = rows.find((r) => r.ex.id === activeRowId)?.ex
+          const reasonBits = activeEx
+            ? [(activeEx.vlm_reason || '').trim(), activeEx.suspect ? suspectReasonText(activeEx.suspect_reason) : '']
+                .filter(Boolean)
+            : []
+          return reasonBits.length ? (
+            <p className="sel-reason muted" title={reasonBits.join(' · ')}>
+              {reasonBits.join(' · ')}
+            </p>
+          ) : null
+        })()}
 
         <div className="selbar">
           <div className="selbar-info num">
@@ -3471,7 +3284,7 @@ export function StudioPage() {
               onClick={() => markSelPoint('start')}
               title="把当前视频播放时刻设为起点"
             >
-              设为起点
+              设起点
             </button>
             <button
               type="button"
@@ -3480,55 +3293,73 @@ export function StudioPage() {
               onClick={() => markSelPoint('end')}
               title="把当前视频播放时刻设为终点"
             >
-              设为终点
+              设终点
             </button>
             <button
               type="button"
               className="btn sm sel-secondary"
               disabled={!sel}
-              onClick={() => playSelection(sel, { loop: true })}
-              title="循环播放当前选区"
-            >
-              循环播放
-            </button>
-            <button
-              type="button"
-              className="btn sm"
-              disabled={!sel}
               onClick={() => {
-                stopSelLoop()
-                videoRef.current?.pause()
+                if (selLooping) {
+                  stopSelLoop()
+                  videoRef.current?.pause()
+                } else {
+                  playSelection(sel, { loop: true })
+                }
               }}
+              title={selLooping ? '暂停选区循环' : '循环试播当前选区'}
             >
-              暂停
+              {selLooping ? '⏸ 暂停' : '▶ 试播'}
             </button>
             <button
               type="button"
               className="btn sm sel-primary"
               disabled={!sel || busy}
-              onClick={() => openDemoPick()}
+              onClick={() => void onClipActiveRow()}
             >
-              做成示范
+              切出示范
             </button>
-            <button
-              type="button"
-              className="btn sm sel-secondary"
-              disabled={busy}
-              onClick={() => openHighlightPick()}
-              title={`带声教学 ${HIGHLIGHT_MIN_SEC}～${HIGHLIGHT_MAX_SEC}s；选区过短会按锚点自动拉长`}
-            >
-              做成教学视频
-            </button>
-            {!isExerciseOnly ? (
-            <button
-              type="button"
-              className="btn sm sel-secondary"
-              disabled={!sel || busy}
-              onClick={() => void onSetPlanCover()}
-            >
-              设为计划封面
-            </button>
-            ) : null}
+            <div className="more-wrap">
+              <button
+                type="button"
+                className="btn sm more-btn"
+                aria-expanded={selMoreOpen}
+                aria-haspopup="menu"
+                onClick={() => setSelMoreOpen((v) => !v)}
+              >
+                ···
+              </button>
+              {selMoreOpen ? (
+                <div className="more-menu" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="more-item"
+                    disabled={busy}
+                    onClick={() => {
+                      setSelMoreOpen(false)
+                      openHighlightPick()
+                    }}
+                  >
+                    做成教学视频
+                  </button>
+                  {!isExerciseOnly ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="more-item"
+                      disabled={!sel || busy}
+                      onClick={() => {
+                        setSelMoreOpen(false)
+                        void onSetPlanCover()
+                      }}
+                    >
+                      设为计划封面
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
           </div>
         </div>
         {producedItems.length ? (
@@ -3832,12 +3663,9 @@ export function StudioPage() {
     if (!showPicker) {
       return (
         <div className="action-card-block bind-sku">
-          {variant === 'drawer' ? (
-            <p className="bind-sku-label">写入库时覆盖到哪个动作</p>
-          ) : null}
           <div className="bind-sku-current">
             <div className="bind-sku-current-text">
-              <strong>{ex.exercise_name || boundId}</strong>
+              <strong>已关联：{ex.exercise_name || boundId}</strong>
               <span className="muted num">#{boundId}</span>
             </div>
             <button
@@ -3848,12 +3676,9 @@ export function StudioPage() {
                 setBindPickerOpen(true)
               }}
             >
-              重选
+              换绑
             </button>
           </div>
-          {isFemalePlan ? (
-            <p className="field-hint muted">女性专项：切片示范与要领默认只挂本计划，不覆盖总库</p>
-          ) : null}
         </div>
       )
     }
@@ -3861,19 +3686,13 @@ export function StudioPage() {
     return (
       <div className="action-card-block bind-sku">
         <div className="action-card-k">
-          {variant === 'drawer' ? '选要覆盖的库动作' : '库动作'}
+          {variant === 'drawer' ? '关联库动作 / 新建入库' : '库动作'}
           {bound ? (
             <button type="button" className="link bind-sku-cancel" onClick={() => setBindPickerOpen(false)}>
               收起
             </button>
           ) : null}
         </div>
-        {variant === 'drawer' ? (
-          <p className="field-hint muted">只在写入库时需要；本计划可不管这里</p>
-        ) : null}
-        {isFemalePlan ? (
-          <p className="field-hint muted">示范默认挂本计划，不盖动作库；要领要进总库再开抽屉写</p>
-        ) : null}
         {variant === 'card' || variant === 'drawer' ? (
           <input
             className="bind-sku-filter"
@@ -3948,49 +3767,30 @@ export function StudioPage() {
   }
 
   function renderListRow(r: Row) {
-    const t = trafficOf(r.ex)
-    const tag = mediaTag(r.ex)
-    const vlm = vlmBadge(r.ex)
-    const at = anchorOf(r.ex)
+    const action = rowActionMeta(r.ex)
     const on = r.ex.id === activeRowId
-    const suspect = Boolean(r.ex.suspect)
     const chatty = isChattySuspect(r.ex)
     const name = (r.ex.spoken_name || r.ex.exercise_name || '').trim() || (chatty ? '未命名提及' : '未命名')
     return (
-      <li key={r.ex.id} className={`arow${on ? ' on' : ''}${suspect ? ' suspect' : ''}`}>
+      <li key={r.ex.id} className={`arow${on ? ' on' : ''}${action.state === 'check' ? ' check' : ''}`}>
         <button type="button" className="arow-btn" onClick={() => focusRow(r.ex)} title="定位到视频与波形">
-          <span className="arow-n num">{r.n}</span>
-          <span className={`dot ${t}`} title={trafficText(t)} />
-          <span className="arow-body">
+          <span className="arow-mainline">
+            <span className="arow-n num">{r.n}</span>
             <span className="arow-name" title={name}>
               {name}
             </span>
-            <span className="arow-meta">
-              {suspect ? (
-                <span className="tag warn" title={suspectReasonText(r.ex.suspect_reason)}>
-                  {suspectBadgeShort(r.ex.suspect_reason)}
-                </span>
-              ) : null}
-              <span className="arow-sets num">{setsText(r.ex)}</span>
-              {at !== undefined ? <span className="arow-at num">{fmtAnchor(at)}</span> : null}
-              {tag ? (
-                <span className={`tag ${tag.cls}`} title={tag.title || tag.label}>
-                  {tag.label}
-                </span>
-              ) : null}
-              {vlm ? (
-                <span className={`tag ${vlm.cls}`} title={vlm.title}>
-                  {vlm.label}
-                </span>
-              ) : null}
-              {r.ex.vlm_reason ? <span className="arow-at">{r.ex.vlm_reason}</span> : null}
+            <span className={`arow-state ${action.cls}`} title={action.title}>
+              {action.label}
             </span>
+          </span>
+          <span className="arow-subline">
+            {setsText(r.ex)} · {r.ex.exercise_id ? '已关联库' : '仅本计划'}
           </span>
         </button>
         <button
           type="button"
           className="arow-open"
-          title="绑定 / 要领详情"
+          title="动作详情"
           onClick={(e) => {
             e.stopPropagation()
             openRowDetail(r.ex)
@@ -4310,64 +4110,132 @@ export function StudioPage() {
 
     const hasTranscript = segments.length > 0 || Boolean(task?.transcript_json?.text)
     const hasLocalVideo = taskHasLocalVideo(task)
-    const retranscribeBtn = hasLocalVideo ? (
-      <button
-        type="button"
-        className="btn sm"
-        disabled={busy}
-        title="本地视频保留，清空旧字幕后用当前语音模型重转"
-        onClick={() => void onRetranscribe()}
-      >
-        重跑字幕
-      </button>
-    ) : null
-    const reparseBtn = hasTranscript ? (
-      <button
-        type="button"
-        className="btn sm reparse-btn"
-        disabled={busy}
-        title="不重转字幕：按现有口播，用 AI 重新识别动作清单"
-        onClick={() => void onReparse()}
-      >
-        重新拆动作
-      </button>
-    ) : null
     const vlmOn = Boolean(deps?.vlm)
-    const vlmBtn = (
-      <button
-        type="button"
-        className="btn sm"
-        disabled={busy || !hasLocalVideo || !vlmOn}
-        title={
-          vlmOn
-            ? hasLocalVideo
-              ? '用抽帧拼图核对标准示范时段'
-              : '还没有本地源视频'
-            : '需在后端 .env 开启 VLM_ENABLED 并配置 VLM_API_KEY'
-        }
-        onClick={() => void onVlmVerify()}
-      >
-        {vlmBusy ? '校验中…' : 'VLM 校验'}
-      </button>
+    const toolMore = (
+      <div className="more-wrap">
+        <button
+          type="button"
+          className="btn sm more-btn"
+          aria-expanded={rightMoreOpen}
+          aria-haspopup="menu"
+          title="维护工具"
+          onClick={() => setRightMoreOpen((v) => !v)}
+        >
+          ···
+        </button>
+        {rightMoreOpen ? (
+          <div className="more-menu right" role="menu">
+            {hasLocalVideo ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="more-item"
+                disabled={busy}
+                onClick={() => {
+                  setRightMoreOpen(false)
+                  void onRetranscribe()
+                }}
+              >
+                重跑字幕
+              </button>
+            ) : null}
+            {hasTranscript ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="more-item"
+                disabled={busy}
+                onClick={() => {
+                  setRightMoreOpen(false)
+                  void onReparse()
+                }}
+              >
+                重新拆动作
+              </button>
+            ) : null}
+            <button
+              type="button"
+              role="menuitem"
+              className="more-item"
+              disabled={busy || !hasLocalVideo || !vlmOn}
+              title={
+                vlmOn
+                  ? hasLocalVideo
+                    ? '用抽帧拼图核对标准示范时段'
+                    : '还没有本地源视频'
+                  : '需在后端 .env 开启 VLM_ENABLED 并配置 VLM_API_KEY'
+              }
+              onClick={() => {
+                setRightMoreOpen(false)
+                void onVlmVerify()
+              }}
+            >
+              {vlmBusy ? '校验中…' : 'VLM 校验'}
+            </button>
+            {canPurgeSource ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="more-item"
+                disabled={busy}
+                onClick={() => {
+                  setRightMoreOpen(false)
+                  void onPurgeSource()
+                }}
+              >
+                清理源视频
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     )
-    const purgeBtn = canPurgeSource ? (
-      <button
-        type="button"
-        className="btn sm"
-        disabled={busy}
-        title="只删原始大视频，已切片段和封面留着"
-        onClick={() => void onPurgeSource()}
-      >
-        清理源视频
-      </button>
-    ) : null
-    const toolBtns = (
-      <span className="btn-row" style={{ gap: 6 }}>
-        {retranscribeBtn}
-        {reparseBtn}
-        {vlmBtn}
-        {purgeBtn}
-      </span>
+    const filterBar = (
+      <div className="status-filters" role="tablist" aria-label="动作状态筛选">
+        {(
+          [
+            { key: 'all' as const, label: `全部 (${statusCounts.all})` },
+            { key: 'check' as const, label: `! 需确认 (${statusCounts.check})` },
+            { key: 'ready' as const, label: `待切片 (${statusCounts.ready})` },
+            { key: 'nodemo' as const, label: `无示范 (${statusCounts.nodemo})` },
+            { key: 'clipped' as const, label: `✓ 已切片 (${statusCounts.clipped})` },
+          ] as const
+        ).map((p) => (
+          <button
+            key={p.key}
+            type="button"
+            role="tab"
+            aria-selected={listFilter === p.key}
+            className={`status-pill ${p.key}${listFilter === p.key ? ' on' : ''}`}
+            onClick={() => setListFilter(p.key)}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+    )
+    const batchBar = (
+      <div className="batch-clip-bar">
+        <button
+          type="button"
+          className="btn sm accent-fill batch-clip-btn"
+          disabled={busy || !readyClipRows.length}
+          onClick={() => void onBatchClipReady()}
+        >
+          {batchClipProgress
+            ? `切片中 ${batchClipProgress.done}/${batchClipProgress.total}…`
+            : `一键切待切片 (${readyClipRows.length})`}
+        </button>
+        <label className="batch-fill-check" title="挂本计划时，若库内尚无示范则顺手补一条（不盖已有）">
+          <input
+            type="checkbox"
+            checked={autoFillLibrary}
+            onChange={(e) => setAutoFillLibrary(e.target.checked)}
+          />
+          <span>缺示范顺手补库</span>
+        </label>
+        {toolMore}
+      </div>
     )
 
     // 缺字幕 / 没解析出动作
@@ -4389,7 +4257,7 @@ export function StudioPage() {
                 <button type="button" className="btn sm" onClick={addManualRow}>
                   ＋ 手动加一行
                 </button>
-                {toolBtns}
+                {toolMore}
               </div>
             </div>
           </div>
@@ -4404,9 +4272,10 @@ export function StudioPage() {
           <div className="right-body">
             <div className="section-title">
               <strong>动作清单</strong>
-              {toolBtns}
             </div>
-            <p className="muted">仅存动作素材：绑 SKU → 中栏「设为动作示范片段」→ 写入动作库（不建计划）</p>
+            <p className="muted">仅存动作素材：绑 SKU → 切出示范 → 写入动作库（不建计划）</p>
+            {filterBar}
+            {batchBar}
             {chattySuspectCount ? (
               <div className="chatty-fold">
                 <div className="chatty-fold-bar">
@@ -4481,25 +4350,12 @@ export function StudioPage() {
           ) : null}
           <div className="section-title">
             <strong>
-              动作清单 · <span className="num">{visibleRows.length}</span>
+              动作清单 · <span className="num">{statusCounts.all}</span>
             </strong>
-            <span className="muted">
-              待处理 {pendingAll}
-              {suspectCount ? ` · 可疑 ${suspectCount}` : ''}
-              {clippedCount ? ` · 示范已切 ${clippedCount}` : ''}
-            </span>
-            {suspectCount ? (
-              <button
-                type="button"
-                className={`btn sm${suspectOnly ? ' primary' : ''}`}
-                onClick={() => setSuspectOnly((v) => !v)}
-              >
-                {suspectOnly ? '看全部' : '只看可疑'}
-              </button>
-            ) : null}
-            {toolBtns}
           </div>
-          {chattySuspectCount && !suspectOnly ? (
+          {filterBar}
+          {batchBar}
+          {chattySuspectCount ? (
             <div className="chatty-fold">
               <div className="chatty-fold-bar">
                 <span className="muted">
@@ -4537,12 +4393,6 @@ export function StudioPage() {
             }
             return <ul className="alist">{visibleRows.map((r) => renderListRow(r))}</ul>
           })()}
-          <div className="legend">
-            <span><i className="dot green" /> 绿 · 已对应库动作</span>
-            <span><i className="dot amber" /> 黄 · 还没选定</span>
-            <span><i className="dot red" /> 红 · 库里没有</span>
-            <span>⚠ 可疑 · 与灯色独立</span>
-          </div>
           <button type="button" className="btn sm" onClick={addManualRow}>
             ＋ 手动加一行
           </button>
@@ -4557,16 +4407,17 @@ export function StudioPage() {
     const r = rows.find((x) => x.ex.id === cueDrawerRowId)
     if (!r) return null
     const ex = r.ex
-    const backup = ex.cues_library_backup
-    const segs = (task?.transcript_json?.segments || []) as { start?: number; text?: string }[]
-    const spokenAt = Number(ex.spoken_at ?? ex.snippet?.spoken_at ?? 0)
-    const nearby = segs
-      .filter((s) => {
-        const st = Number(s.start || 0)
-        return Math.abs(st - spokenAt) <= 20
-      })
-      .slice(0, 8)
     const bound = Boolean(ex.exercise_id)
+    const clipped = ex.media_status === 'clipped' || Boolean(ex.demo_url)
+    const reasonBits = [(ex.vlm_reason || '').trim(), ex.suspect ? suspectReasonText(ex.suspect_reason) : ''].filter(
+      Boolean,
+    )
+    const cueRows = cuePairs
+      .map((p, i) => ({ p, i }))
+      .filter(({ p }) => String(p.kind || 'cue') !== 'mistake')
+    const mistakeRows = cuePairs
+      .map((p, i) => ({ p, i }))
+      .filter(({ p }) => String(p.kind || 'cue') === 'mistake')
 
     return (
       <div className="cue-drawer-root" role="dialog" aria-label="动作详情">
@@ -4574,18 +4425,7 @@ export function StudioPage() {
         <aside className="cue-drawer">
           <header className="cue-drawer-head">
             <div className="cue-drawer-titles">
-              <input
-                className="cue-spoken-input"
-                value={ex.spoken_name || ''}
-                placeholder="动作名"
-                aria-label="动作名"
-                onChange={(e) => {
-                  const name = e.target.value
-                  // 只改本次叫法；同步筛词供下方库动作列表，不自动展开、不改库名
-                  patchExercise(ex.id, { spoken_name: name })
-                  setBindFilter(name)
-                }}
-              />
+              <strong>动作详情</strong>
             </div>
             <button type="button" className="link cue-drawer-x" onClick={closeCueDrawer} aria-label="关闭">
               ×
@@ -4593,34 +4433,195 @@ export function StudioPage() {
           </header>
 
           <div className="cue-drawer-body">
-            <div className="cue-drawer-tools">
-              {bound && cueSaveTarget === 'library' ? (
+            {reasonBits.length ? <p className="drawer-reason muted">{reasonBits.join(' · ')}</p> : null}
+
+            <section className="drawer-section">
+              <div className="action-card-k">动作基础信息</div>
+              <label className="field">
+                动作名
+                <input
+                  value={ex.spoken_name || ''}
+                  onChange={(e) => {
+                    const name = e.target.value
+                    patchExercise(ex.id, { spoken_name: name })
+                    setBindFilter(name)
+                  }}
+                />
+              </label>
+              <div className="drawer-inline-fields">
+                <label className="field">
+                  组数
+                  <input
+                    type="number"
+                    min={1}
+                    value={ex.target_sets ?? ''}
+                    onChange={(e) => {
+                      const v = e.target.value.trim()
+                      patchExercise(ex.id, { target_sets: v ? Number(v) : null })
+                    }}
+                  />
+                </label>
+                <label className="field">
+                  次数/秒数
+                  <input
+                    value={ex.target_reps || ''}
+                    onChange={(e) => patchExercise(ex.id, { target_reps: e.target.value })}
+                    placeholder="如 10 或 45秒"
+                  />
+                </label>
+              </div>
+              <div className="drawer-role-seg" role="group" aria-label="热身或正式">
+                <button
+                  type="button"
+                  className={ex.role === 'warmup' ? 'on' : ''}
+                  onClick={() => patchExercise(ex.id, { role: 'warmup' })}
+                >
+                  热身
+                </button>
+                <button
+                  type="button"
+                  className={ex.role !== 'warmup' ? 'on' : ''}
+                  onClick={() => patchExercise(ex.id, { role: ex.role === 'warmup' ? 'main' : ex.role || 'main' })}
+                >
+                  正式
+                </button>
+              </div>
+            </section>
+
+            <section className="drawer-section">
+              <div className="action-card-k">关联动作库</div>
+              {bound && !bindPickerOpen ? (
+                <div className="bind-sku-current">
+                  <div className="bind-sku-current-text">
+                    <strong>已关联：{ex.exercise_name || ex.exercise_id}</strong>
+                    <span className="muted num">#{ex.exercise_id}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => {
+                      setBindFilter(ex.spoken_name || ex.exercise_name || '')
+                      setBindPickerOpen(true)
+                    }}
+                  >
+                    换绑
+                  </button>
+                  <button type="button" className="btn sm" onClick={() => unbindExercise(ex)}>
+                    解除
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {!bound ? <p className="muted tight">仅本计划使用</p> : null}
+                  {renderBindBlock(ex, 'drawer')}
+                </>
+              )}
+              {bound && clipped ? (
+                <button
+                  type="button"
+                  className="btn sm drawer-overwrite-demo"
+                  disabled={busy}
+                  title="用本行已切示范覆盖动作库（会盖 SKU）"
+                  onClick={() => {
+                    const lib = demoRowLibState(ex)
+                    const start = Number(ex.snippet?.start)
+                    const end = Number(ex.snippet?.end)
+                    if (!(Number.isFinite(start) && Number.isFinite(end) && start < end)) {
+                      toast.err('本行还没有有效示范选区')
+                      return
+                    }
+                    void runAttachDemo(ex, { start, end }, {
+                      writeToLibrary: true,
+                      skuHasDemo: lib.kind === 'bound' ? lib.hasDemo : undefined,
+                      confirmOverwrite: true,
+                    })
+                  }}
+                >
+                  用本段覆盖动作库示范
+                </button>
+              ) : null}
+            </section>
+
+            <section className="drawer-section">
+              <div className="action-card-k">本场口播要点</div>
+              {cueRows.length || mistakeRows.length ? (
+                <>
+                  {cueRows.length ? (
+                    <div className="cue-pair-section">
+                      <p className="cue-pair-section-title">要点</p>
+                      {cueRows.map(({ p, i }) => (
+                        <input
+                          key={`cue-${i}`}
+                          className="cue-pair-edit"
+                          value={p.draft_cue || ''}
+                          onChange={(e) => {
+                            const v = e.target.value
+                            setCuePairs((prev) =>
+                              prev.map((row, idx) => (idx === i ? { ...row, draft_cue: v } : row)),
+                            )
+                          }}
+                          placeholder="口播要点"
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                  {mistakeRows.length ? (
+                    <div className="cue-pair-section">
+                      <p className="cue-pair-section-title">易错</p>
+                      {mistakeRows.map(({ p, i }) => (
+                        <input
+                          key={`mistake-${i}`}
+                          className="cue-pair-edit"
+                          value={p.draft_cue || ''}
+                          onChange={(e) => {
+                            const v = e.target.value
+                            setCuePairs((prev) =>
+                              prev.map((row, idx) => (idx === i ? { ...row, draft_cue: v } : row)),
+                            )
+                          }}
+                          placeholder="易错点"
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <p className="muted tight">这段视频没抽出要点，可直接填写后保存。</p>
+              )}
+              <div className="btn-row" style={{ marginTop: 8 }}>
                 <button
                   type="button"
                   className="btn sm"
-                  disabled={renameBusy || !ex.spoken_name?.trim() || ex.spoken_name.trim() === ex.exercise_name}
-                  title="用上面的名字覆盖库正式名"
-                  onClick={() => {
-                    const name = ex.spoken_name?.trim()
-                    if (!ex.exercise_id || !name) return
-                    if (!window.confirm(`确认把库名改为「${name}」？`)) return
-                    void (async () => {
-                      setRenameBusy(true)
-                      try {
-                        await updateExercise(ex.exercise_id!, { name_zh: name })
-                        patchExercise(ex.id, { exercise_name: name, spoken_name: name })
-                        toast.ok(`库名已改 · ${name}`)
-                      } catch (err: unknown) {
-                        toast.err(err instanceof Error ? err.message : '改名失败')
-                      } finally {
-                        setRenameBusy(false)
-                      }
-                    })()
-                  }}
+                  onClick={() =>
+                    setCuePairs((prev) => [...prev, { library_cue: null, draft_cue: '', relation: 'add', kind: 'cue' }])
+                  }
                 >
-                  同步库名
+                  ＋ 要点
                 </button>
-              ) : null}
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() =>
+                    setCuePairs((prev) => [
+                      ...prev,
+                      { library_cue: null, draft_cue: '', relation: 'add', kind: 'mistake' },
+                    ])
+                  }
+                >
+                  ＋ 易错
+                </button>
+              </div>
+              <button
+                type="button"
+                className="btn accent-fill cue-save-btn"
+                disabled={busy}
+                onClick={() => void saveCues(ex)}
+              >
+                保存
+              </button>
+            </section>
+
+            <div className="cue-drawer-tools">
               <button
                 type="button"
                 className="btn sm danger"
@@ -4632,220 +4633,6 @@ export function StudioPage() {
                 移除
               </button>
             </div>
-
-            <div className="cue-dest-seg" role="tablist" aria-label="保存位置">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={cueSaveTarget === 'plan'}
-                className={cueSaveTarget === 'plan' ? 'on' : ''}
-                onClick={() => selectCueSaveTarget(ex, 'plan')}
-              >
-                本计划
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={cueSaveTarget === 'library'}
-                className={cueSaveTarget === 'library' ? 'on' : ''}
-                onClick={() => selectCueSaveTarget(ex, 'library')}
-              >
-                写入库
-              </button>
-            </div>
-
-            {cueSaveTarget === 'library' ? renderBindBlock(ex, 'drawer') : null}
-
-            {!isExerciseOnly && bound && (ex.media_status === 'clipped' || ex.demo_url) && !ex.write_library ? (
-              <button
-                type="button"
-                className="btn sm"
-                disabled={busy}
-                title="把本计划已切示范同步进动作库（会盖 SKU）"
-                onClick={() => {
-                  const lib = demoRowLibState(ex)
-                  void onAttachDemoNow(ex, {
-                    writeToLibrary: true,
-                    skuHasDemo: lib.kind === 'bound' ? lib.hasDemo : undefined,
-                  })
-                }}
-              >
-                示范同步进库
-              </button>
-            ) : null}
-            {!isExerciseOnly && bound && ex.write_library ? (
-              <p className="muted tight">示范已标记写入库</p>
-            ) : null}
-
-            <div className="action-card-k">
-              {cueSaveTarget === 'library' ? '对照库内' : '口播要点'}
-              {cuePairDegraded ? <span className="tag amber">待判断</span> : null}
-              {cuePairLoading ? <span className="muted cue-pair-loading">对照中…</span> : null}
-            </div>
-
-            {cueSaveTarget === 'library' && bound && cuePairs.length ? (
-              <div className="cue-pair-toolbar">
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={busy || cuePairLoading}
-                  onClick={applyAllVideoReplace}
-                >
-                  一键替换
-                </button>
-              </div>
-            ) : null}
-
-            {cuePairs.length ? (
-              <>
-                {(
-                  [
-                    { key: 'cue', title: '要点', rows: cuePairs
-                      .map((p, i) => ({ p, i }))
-                      .filter(({ p }) => String(p.kind || 'cue') !== 'mistake') },
-                    { key: 'mistake', title: '易错', rows: cuePairs
-                      .map((p, i) => ({ p, i }))
-                      .filter(({ p }) => String(p.kind || 'cue') === 'mistake') },
-                  ] as const
-                ).map((section) =>
-                  section.rows.length ? (
-                    <div
-                      key={section.key}
-                      className={`cue-pair-section${cuePairLoading ? ' is-loading' : ''}`}
-                    >
-                      <p className="cue-pair-section-title">{section.title}</p>
-                      <table className="cue-pair-table">
-                        <thead>
-                          <tr>
-                            {cueSaveTarget === 'library' && bound ? <th>库内</th> : null}
-                            <th>{cueSaveTarget === 'library' ? '本次' : '文案'}</th>
-                            {cueSaveTarget === 'library' && bound ? <th>处理</th> : null}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {section.rows.map(({ p, i }) => (
-                            <tr key={`${section.key}-${i}`}>
-                              {cueSaveTarget === 'library' && bound ? (
-                                <td className={p.relation === 'replace' ? 'strike muted' : ''}>
-                                  {p.library_cue || <span className="muted">—</span>}
-                                </td>
-                              ) : null}
-                              <td>
-                                <input
-                                  className="cue-pair-edit"
-                                  value={p.draft_cue || ''}
-                                  onChange={(e) => {
-                                    const v = e.target.value
-                                    setCuePairs((prev) =>
-                                      prev.map((row, idx) =>
-                                        idx === i ? { ...row, draft_cue: v } : row,
-                                      ),
-                                    )
-                                  }}
-                                  placeholder="口播要点"
-                                />
-                              </td>
-                              {cueSaveTarget === 'library' && bound ? (
-                                <td>
-                                  <select
-                                    value={p.relation}
-                                    onChange={(e) => setCuePairRelation(i, e.target.value)}
-                                  >
-                                    <option value="replace">换</option>
-                                    <option value="keep">留</option>
-                                    <option value="add">加</option>
-                                  </select>
-                                </td>
-                              ) : null}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : null,
-                )}
-                {cueSaveTarget === 'library' && bound ? (
-                  (() => {
-                    const sum = summarizeCuePairs(cuePairs)
-                    return (
-                      <p className="muted tight">
-                        换 {sum.replace} · 加 {sum.add} · 留 {sum.keep}
-                      </p>
-                    )
-                  })()
-                ) : null}
-              </>
-            ) : cuePairLoading ? (
-              <div className="cue-pair-skel" aria-busy="true">
-                <div className="cue-pair-skel-line" />
-                <div className="cue-pair-skel-line" />
-                <div className="cue-pair-skel-line short" />
-              </div>
-            ) : (
-              <p className="muted tight">这段视频没抽出要点。可改名后关掉，或开「写入库」让系统按库名补。</p>
-            )}
-
-            <button
-              type="button"
-              className="btn accent-fill cue-save-btn"
-              disabled={busy || cuePairLoading || !cuePairs.length || (cueSaveTarget === 'library' && !bound)}
-              onClick={() => void saveCues(ex)}
-            >
-              {cueSaveTarget === 'library' ? '保存并写入库' : '保存'}
-            </button>
-
-            <details className="cue-drawer-block">
-              <summary>这段原话（只读）</summary>
-              <ul className="cue-quote-list">
-                {nearby.length ? (
-                  nearby.map((s, i) => (
-                    <li key={i}>
-                      <span className="num">{fmtMmss(Number(s.start || 0))}</span> {s.text}
-                    </li>
-                  ))
-                ) : (
-                  <li className="muted">附近没有字幕</li>
-                )}
-              </ul>
-            </details>
-
-            <details className="cue-drawer-block">
-              <summary>上次被换掉的旧版本，仅供查看</summary>
-              {backup ? (
-                <div className="cue-history">
-                  <p className="muted tight">
-                    {(backup as { replaced_at?: string }).replaced_at
-                      ? `替换于 ${(backup as { replaced_at?: string }).replaced_at}`
-                      : '最近一次覆盖前'}
-                  </p>
-                  {(backup.cues_zh || []).length ? (
-                    <>
-                      <p className="cue-pair-section-title">要点</p>
-                      <ul>
-                        {(backup.cues_zh || []).map((t, i) => (
-                          <li key={`c-${i}`}>{t}</li>
-                        ))}
-                      </ul>
-                    </>
-                  ) : null}
-                  {(backup.common_mistakes_zh || []).length ? (
-                    <>
-                      <p className="cue-pair-section-title">易错</p>
-                      <ul>
-                        {(backup.common_mistakes_zh || []).map((t, i) => (
-                          <li key={`m-${i}`}>{t}</li>
-                        ))}
-                      </ul>
-                    </>
-                  ) : null}
-                  {!(backup.cues_zh || []).length && !(backup.common_mistakes_zh || []).length ? (
-                    <p className="muted">留档为空</p>
-                  ) : null}
-                </div>
-              ) : (
-                <p className="muted">还没有覆盖留档</p>
-              )}
-            </details>
           </div>
         </aside>
       </div>
@@ -4854,38 +4641,30 @@ export function StudioPage() {
 
   /* ── 弹窗 ── */
 
-  function renderPickClipModal(kind: 'demo' | 'highlight') {
+  function renderHighlightPickModal() {
     if (!sel) return null
     const list = visibleRows.length ? visibleRows : rows
     if (!list.length) return null
     const targetRow = list.find((r) => r.ex.id === pickRowId) || list.find((r) => r.ex.id === activeRowId) || list[0]
     const name = targetRow.ex.spoken_name || targetRow.ex.exercise_name || `动作 ${targetRow.n}`
-    const lib = kind === 'demo' ? demoRowLibState(targetRow.ex) : highlightRowLibState(targetRow.ex)
+    const lib = highlightRowLibState(targetRow.ex)
     const isBound = lib.kind === 'bound'
     const topCandidates = (targetRow.ex.candidates || []).slice(0, 3)
     const durText = `${fmtPrecise(sel.start)} → ${fmtPrecise(sel.end)} · ${(sel.end - sel.start).toFixed(1)}s`
     const close = () => {
-      if (kind === 'demo') setDemoPickOpen(false)
-      else setHighlightPickOpen(false)
+      setHighlightPickOpen(false)
       setPickSwapOpen(false)
     }
 
     return (
-      <div
-        className="modal-mask"
-        role="dialog"
-        aria-modal="true"
-        aria-label={kind === 'demo' ? '做成示范' : '做成教学视频'}
-      >
+      <div className="modal-mask" role="dialog" aria-modal="true" aria-label="做成教学视频">
         <div className="modal pick-clip-modal">
           <div className="modal-head">
             <div>
-              <h2>{kind === 'demo' ? '做成示范' : '做成教学视频'}</h2>
+              <h2>做成教学视频</h2>
               <p className="muted">
                 {durText}
-                {kind === 'demo'
-                  ? ` · 限 ${DEMO_MIN_SEC}～${DEMO_MAX_SEC} 秒`
-                  : ` · 限 ${HIGHLIGHT_MIN_SEC}～${HIGHLIGHT_MAX_SEC} 秒`}
+                {` · 限 ${HIGHLIGHT_MIN_SEC}～${HIGHLIGHT_MAX_SEC} 秒`}
               </p>
             </div>
             <button type="button" className="link" onClick={close} aria-label="关闭">
@@ -4928,14 +4707,10 @@ export function StudioPage() {
                   type="button"
                   className="btn"
                   disabled={busy}
-                  onClick={() =>
-                    void (kind === 'demo'
-                      ? attachDemoToRow(targetRow, false)
-                      : attachHighlightToRow(targetRow, false))
-                  }
+                  onClick={() => void attachHighlightToRow(targetRow, false)}
                 >
                   仅挂本计划
-                  <span className="pick-btn-sub">不改动作库（推荐常规使用）</span>
+                  <span className="pick-btn-sub">不改动作库</span>
                 </button>
               ) : null}
 
@@ -4946,13 +4721,11 @@ export function StudioPage() {
                     <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
                       {isBound
                         ? `将写入：${lib.skuName}${
-                            'hasDemo' in lib
-                              ? lib.hasDemo === true
-                                ? '（已有示范，将替换）'
-                                : '（尚无示范）'
-                              : 'hasHighlight' in lib && lib.hasHighlight === true
-                                ? '（已有教学，将替换）'
-                                : '（尚无教学）'
+                            lib.hasHighlight === true
+                              ? '（已有教学，将替换）'
+                              : lib.hasHighlight === false
+                                ? '（尚无教学）'
+                                : ''
                           }`
                         : lib.kind === 'stale'
                           ? '原绑定已失效，请先选动作'
@@ -4973,11 +4746,7 @@ export function StudioPage() {
                         type="button"
                         className="btn sm accent-fill"
                         disabled={busy}
-                        onClick={() =>
-                          void (kind === 'demo'
-                            ? attachDemoToRow(targetRow, true)
-                            : attachHighlightToRow(targetRow, true))
-                        }
+                        onClick={() => void attachHighlightToRow(targetRow, true)}
                       >
                         确认写入
                       </button>
@@ -4996,7 +4765,7 @@ export function StudioPage() {
                             type="button"
                             className="btn sm"
                             disabled={busy}
-                            onClick={() => void bindAndAttachExercise(targetRow, kind, c)}
+                            onClick={() => void bindAndAttachExercise(targetRow, c)}
                           >
                             {c.name_zh}
                             {c.score != null ? ` (${Math.round(c.score)}%)` : ''}
@@ -5014,7 +4783,7 @@ export function StudioPage() {
                         type="button"
                         className="btn sm"
                         disabled={busy}
-                        onClick={() => void quickBindAndAttach(targetRow, kind, 'create')}
+                        onClick={() => void quickBindAndAttach(targetRow, 'create')}
                       >
                         ＋ 新建「{name}」并入库
                       </button>
@@ -5027,7 +4796,7 @@ export function StudioPage() {
                             type="button"
                             className="pick-hit-item"
                             disabled={busy}
-                            onClick={() => void bindAndAttachExercise(targetRow, kind, hit)}
+                            onClick={() => void bindAndAttachExercise(targetRow, hit)}
                           >
                             <span>{hit.name_zh}</span>
                             <em className="muted">
@@ -5487,8 +5256,7 @@ export function StudioPage() {
 
       {showIngest ? renderIngestModal() : null}
       {showRelink ? renderRelinkModal() : null}
-      {demoPickOpen ? renderPickClipModal('demo') : null}
-      {highlightPickOpen ? renderPickClipModal('highlight') : null}
+      {highlightPickOpen ? renderHighlightPickModal() : null}
       {syncModalOpen ? renderSyncModal() : null}
       {renderCueDrawer()}
     </div>

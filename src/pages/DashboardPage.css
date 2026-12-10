@@ -137,6 +137,14 @@
   line-height: 1.6;
 }
 
+.panel-head-links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
 .link-btn {
   border: 0;
   background: transparent;
@@ -144,6 +152,11 @@
   cursor: pointer;
   font-size: var(--fs-meta);
   text-decoration: none;
+}
+
+.link-btn.soft-miss {
+  color: var(--warn, #e8b86d);
+  font-weight: var(--fw-medium);
 }
 
 .coverage {

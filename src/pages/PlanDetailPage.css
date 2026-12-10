@@ -96,10 +96,23 @@
   font-size: var(--fs-meta);
 }
 
+.plan-detail .cover-url-fold {
+  margin-top: 2px;
+  font-size: var(--fs-label);
+  color: var(--text-3);
+}
+
+.plan-detail .cover-url-fold > summary {
+  cursor: pointer;
+  color: var(--text-3);
+  font-weight: 600;
+}
+
 .plan-detail .cover-url {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  margin-top: 6px;
   color: var(--text-3);
   font-size: var(--fs-label);
 }
@@ -131,6 +144,34 @@
 .plan-detail .block-cover-preview {
   max-width: 280px;
   margin-bottom: 8px;
+}
+
+.plan-detail .block-cover-preview.compact {
+  max-width: 160px;
+}
+
+.plan-detail .merge-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.plan-detail .merge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.plan-detail .merge-row select {
+  min-width: 160px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  padding: 8px 10px;
+  color: var(--text-1);
+  font-size: 13px;
 }
 
 .plan-detail .cover-box button,
@@ -358,14 +399,117 @@
   align-items: flex-start;
 }
 
+.plan-detail .ex-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 .plan-detail .ex-name img,
-.plan-detail .ex-name .ph {
+.plan-detail .ex-name .ph,
+.plan-detail .ex-thumb-btn img {
   width: 36px;
   height: 36px;
   flex: 0 0 auto;
   border-radius: var(--r-sm);
   object-fit: cover;
   background: var(--surface-2);
+}
+
+.plan-detail .ex-thumb-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  line-height: 0;
+}
+
+.plan-detail .media-badge {
+  border: 0;
+  border-radius: 4px;
+  padding: 1px 5px;
+  cursor: pointer;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.plan-detail .media-badge.demo {
+  background: rgba(196, 250, 112, 0.18);
+  color: var(--f-accent, #c4fa70);
+}
+
+.plan-detail .media-badge.highlight {
+  background: rgba(99, 179, 237, 0.18);
+  color: #7dd3fc;
+}
+
+.plan-detail .order-col {
+  width: 52px;
+  white-space: nowrap;
+}
+
+.plan-detail .order-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.plan-detail .order-cell button,
+.plan-detail .role-toggle {
+  min-width: 0;
+}
+
+.plan-detail .role-toggle {
+  white-space: nowrap;
+}
+
+.plan-detail .ex-section-row td {
+  padding-top: 14px;
+  border-bottom-color: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.plan-detail .ex-table.fixed {
+  table-layout: auto;
+}
+
+.plan-detail .media-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.55);
+  padding: 24px;
+}
+
+.plan-detail .media-modal-card {
+  width: min(720px, 100%);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  padding: 12px;
+}
+
+.plan-detail .media-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.plan-detail .media-modal-card video,
+.plan-detail .media-modal-card img {
+  display: block;
+  width: 100%;
+  max-height: min(70vh, 520px);
+  border-radius: var(--r-md);
+  background: #000;
+  object-fit: contain;
 }
 
 .plan-detail .link {
