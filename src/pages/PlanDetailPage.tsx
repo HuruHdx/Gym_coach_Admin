@@ -13,7 +13,6 @@ import {
   updateAdminPlan,
   updatePlanBlock,
   updatePlanExercise,
-  uploadPlanBlockCover,
   uploadPlanCover,
   type AdminPlanBlock,
   type AdminPlanDetail,
@@ -98,6 +97,10 @@ function sortedExercises(list: AdminPlanExercise[]) {
   return [...list].sort((a, b) => a.order_index - b.order_index || a.id - b.id)
 }
 
+function rowMissingPrescription(ex: AdminPlanExercise) {
+  return ex.target_sets == null || !String(ex.target_reps || '').trim()
+}
+
 function splitByWarmup(list: AdminPlanExercise[]) {
   const ordered = sortedExercises(list)
   return {
@@ -129,7 +132,6 @@ export function PlanDetailPage() {
   const { id = '' } = useParams()
   const navigate = useNavigate()
   const coverRef = useRef<HTMLInputElement>(null)
-  const blockCoverRef = useRef<HTMLInputElement>(null)
   const [plan, setPlan] = useState<AdminPlanDetail | null>(null)
   const [meta, setMeta] = useState<MetaForm | null>(null)
   const [activeBlockId, setActiveBlockId] = useState<number | null>(null)
@@ -138,7 +140,6 @@ export function PlanDetailPage() {
   const [notice, setNotice] = useState('')
   const [saving, setSaving] = useState(false)
   const [coverUrlDraft, setCoverUrlDraft] = useState('')
-  const [blockCoverUrlDraft, setBlockCoverUrlDraft] = useState('')
   const [mergeTargetId, setMergeTargetId] = useState<number | ''>('')
   const [pickerQ, setPickerQ] = useState('')
   const [pickerHits, setPickerHits] = useState<ExerciseListItem[]>([])
@@ -160,8 +161,6 @@ export function PlanDetailPage() {
         ? nextId
         : detail.blocks[0]?.id ?? null
     setActiveBlockId(resolved)
-    const block = detail.blocks.find((b) => b.id === resolved)
-    setBlockCoverUrlDraft(block?.cover_url || '')
     return detail
   }
 
@@ -177,7 +176,6 @@ export function PlanDetailPage() {
         setCoverUrlDraft(detail.cover_url || '')
         const firstId = detail.blocks[0]?.id ?? null
         setActiveBlockId(firstId)
-        setBlockCoverUrlDraft(detail.blocks[0]?.cover_url || '')
       })
       .catch((err: unknown) => {
         if (alive) setError(err instanceof Error ? err.message : '加载失败')
@@ -195,6 +193,11 @@ export function PlanDetailPage() {
     return plan.blocks.find((b) => b.id === activeBlockId) || null
   }, [plan, activeBlockId])
 
+  const orderedBlocks = useMemo(() => {
+    if (!plan) return []
+    return [...plan.blocks].sort((a, b) => a.order_index - b.order_index || a.id - b.id)
+  }, [plan])
+
   const isFixed = plan?.template_type === 'fixed'
   const mergeCandidates = useMemo(() => {
     if (!plan || !activeBlock) return []
@@ -202,9 +205,8 @@ export function PlanDetailPage() {
   }, [plan, activeBlock])
 
   useEffect(() => {
-    setBlockCoverUrlDraft(activeBlock?.cover_url || '')
     setMergeTargetId('')
-  }, [activeBlock?.id, activeBlock?.cover_url])
+  }, [activeBlock?.id])
 
   useEffect(() => {
     if (!pickerQ.trim()) {
@@ -291,42 +293,6 @@ export function PlanDetailPage() {
       setNotice(url ? '封面外链已保存' : '已清空封面外链')
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '保存封面外链失败')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  async function onUploadBlockCover(file: File | null) {
-    if (!file || !activeBlock) return
-    setSaving(true)
-    setError('')
-    try {
-      await uploadPlanBlockCover(activeBlock.id, file)
-      await reload(activeBlock.id)
-      setNotice('板块背景图已更新')
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : '板块封面上传失败')
-    } finally {
-      setSaving(false)
-      if (blockCoverRef.current) blockCoverRef.current.value = ''
-    }
-  }
-
-  async function saveBlockCoverUrl() {
-    if (!activeBlock) return
-    const url = blockCoverUrlDraft.trim()
-    if (url && !looksLikeImageUrl(url)) {
-      setError('板块外链需以 http:// 或 https:// 开头')
-      return
-    }
-    setSaving(true)
-    setError('')
-    try {
-      await updatePlanBlock(activeBlock.id, { cover_url: url || null })
-      await reload(activeBlock.id)
-      setNotice(url ? '板块背景外链已保存' : '已清空板块背景')
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : '保存板块外链失败')
     } finally {
       setSaving(false)
     }
@@ -423,6 +389,30 @@ export function PlanDetailPage() {
       setNotice(`已合并到「${target.title}」`)
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '合并板块失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function fillBlankPrescription() {
+    if (!activeBlock) return
+    const blanks = activeBlock.exercises.filter(rowMissingPrescription)
+    if (!blanks.length) return
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      for (const ex of blanks) {
+        const warmup = ex.role === 'warmup'
+        const patch: Record<string, unknown> = {}
+        if (ex.target_sets == null) patch.target_sets = warmup ? 1 : 3
+        if (!String(ex.target_reps || '').trim()) patch.target_reps = warmup ? '30秒' : '8-12'
+        if (Object.keys(patch).length) await updatePlanExercise(ex.id, patch)
+      }
+      await reload(activeBlock.id)
+      setNotice('已补齐空白组次')
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : '补齐组次失败')
     } finally {
       setSaving(false)
     }
@@ -572,6 +562,10 @@ export function PlanDetailPage() {
   const cover = mediaSrc(plan.cover_url)
   const warmupRows = activeBlock ? splitByWarmup(activeBlock.exercises).warmups : []
   const mainRows = activeBlock ? splitByWarmup(activeBlock.exercises).mains : []
+  const activeBlockIndex = activeBlock
+    ? orderedBlocks.findIndex((b) => b.id === activeBlock.id)
+    : -1
+  const showFillBlanks = !!activeBlock?.exercises.some(rowMissingPrescription)
 
   function renderNameCell(ex: AdminPlanExercise) {
     const thumb = mediaSrc(ex.thumb_url)
@@ -668,12 +662,14 @@ export function PlanDetailPage() {
 
   function renderSetsRepsWarmup(ex: AdminPlanExercise) {
     if (!plan || !activeBlock) return null
+    const warmup = ex.role === 'warmup'
     return (
       <>
         <td>
           <input
             className="num tiny"
             type="number"
+            placeholder={warmup ? '1' : '3'}
             value={ex.target_sets ?? ''}
             onChange={(e) =>
               setPlan(
@@ -691,7 +687,8 @@ export function PlanDetailPage() {
         </td>
         <td>
           <input
-            className="tiny"
+            className="tiny reps"
+            placeholder={warmup ? '如 30秒 / 10次' : '如 8-12'}
             value={ex.target_reps || ''}
             onChange={(e) =>
               setPlan(
@@ -704,22 +701,26 @@ export function PlanDetailPage() {
           />
         </td>
         <td>
-          <input
-            className="num tiny"
-            type="number"
-            min={0}
-            value={ex.warmup_sets}
-            onChange={(e) =>
-              setPlan(
-                patchLocalExercise(plan, activeBlock.id, ex.id, {
-                  warmup_sets: Number(e.target.value) || 0,
-                }),
-              )
-            }
-            onBlur={(e) =>
-              void patchExercise(ex, { warmup_sets: Number(e.target.value) || 0 })
-            }
-          />
+          {warmup ? (
+            <span className="dash">—</span>
+          ) : (
+            <input
+              className="num tiny"
+              type="number"
+              min={0}
+              value={ex.warmup_sets}
+              onChange={(e) =>
+                setPlan(
+                  patchLocalExercise(plan, activeBlock.id, ex.id, {
+                    warmup_sets: Number(e.target.value) || 0,
+                  }),
+                )
+              }
+              onBlur={(e) =>
+                void patchExercise(ex, { warmup_sets: Number(e.target.value) || 0 })
+              }
+            />
+          )}
         </td>
       </>
     )
@@ -1063,47 +1064,36 @@ export function PlanDetailPage() {
       </section>
 
       <section className="editor">
-        <aside className="blocks">
-          <div className="panel-head">
-            <h2>板块</h2>
-            <button type="button" onClick={() => void addBlock()} disabled={saving}>
-              + 新增
-            </button>
-          </div>
-          <ul>
-            {plan.blocks.map((block) => (
-              <li key={block.id} className={block.id === activeBlockId ? 'on' : ''}>
-                <button type="button" className="block-main" onClick={() => setActiveBlockId(block.id)}>
-                  <strong>{block.title}</strong>
-                  <span>
-                    {(block.muscles || []).join(' · ') || '未设部位'} · {block.exercises.length} 行
-                    {block.cover_url ? ' · 有背景图' : ''}
-                  </span>
-                </button>
-                <div className="block-ops">
-                  <button type="button" onClick={() => void moveBlock(block, -1)}>
-                    ↑
-                  </button>
-                  <button type="button" onClick={() => void moveBlock(block, 1)}>
-                    ↓
-                  </button>
-                  <button type="button" className="danger" onClick={() => void removeBlock(block)}>
-                    删
-                  </button>
-                </div>
-              </li>
+        <div className="block-strip">
+          <div className="block-tabs" role="tablist">
+            {orderedBlocks.map((block) => (
+              <button
+                key={block.id}
+                type="button"
+                role="tab"
+                aria-selected={block.id === activeBlockId}
+                className={block.id === activeBlockId ? 'on' : ''}
+                onClick={() => setActiveBlockId(block.id)}
+              >
+                <span>{block.title}</span>
+                <span className="tab-count">{block.exercises.length}</span>
+              </button>
             ))}
-          </ul>
-        </aside>
+          </div>
+          <button type="button" className="add-block" disabled={saving} onClick={() => void addBlock()}>
+            + 新建板块
+          </button>
+        </div>
 
         <div className="exercise-panel">
           {!activeBlock ? (
-            <div className="state">先新增或选择一个板块</div>
+            <div className="state">先新增一个板块</div>
           ) : (
             <>
-              <div className="block-edit">
+              <div className="block-toolbar">
                 <input
                   value={activeBlock.title}
+                  aria-label="板块名称"
                   onChange={(e) =>
                     setPlan({
                       ...plan,
@@ -1116,6 +1106,7 @@ export function PlanDetailPage() {
                 />
                 <input
                   placeholder="备注"
+                  aria-label="板块备注"
                   value={activeBlock.note || ''}
                   onChange={(e) =>
                     setPlan({
@@ -1127,42 +1118,31 @@ export function PlanDetailPage() {
                   }
                   onBlur={(e) => void saveBlock({ note: e.target.value })}
                 />
-                <div className="chip-row">
-                  {MUSCLES.map((m) => {
-                    const on = (activeBlock.muscles || []).includes(m)
-                    return (
-                      <button
-                        key={m}
-                        type="button"
-                        className={on ? 'on' : ''}
-                        onClick={() => {
-                          const muscles = toggleTag(activeBlock.muscles || [], m)
-                          setPlan({
-                            ...plan,
-                            blocks: plan.blocks.map((b) =>
-                              b.id === activeBlock.id ? { ...b, muscles } : b,
-                            ),
-                          })
-                          void saveBlock({ muscles })
-                        }}
-                      >
-                        {m}
-                      </button>
-                    )
-                  })}
-                </div>
-
-                {mergeCandidates.length > 0 ? (
-                  <div className="merge-bar">
-                    <span className="field-label">合并到其他板块</span>
-                    <div className="merge-row">
+                <div className="block-tools">
+                  <button
+                    type="button"
+                    disabled={saving || activeBlockIndex <= 0}
+                    onClick={() => void moveBlock(activeBlock, -1)}
+                  >
+                    ←
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving || activeBlockIndex < 0 || activeBlockIndex >= orderedBlocks.length - 1}
+                    onClick={() => void moveBlock(activeBlock, 1)}
+                  >
+                    →
+                  </button>
+                  {mergeCandidates.length > 0 ? (
+                    <>
                       <select
+                        aria-label="合并到其他板块"
                         value={mergeTargetId === '' ? '' : String(mergeTargetId)}
                         onChange={(e) =>
                           setMergeTargetId(e.target.value ? Number(e.target.value) : '')
                         }
                       >
-                        <option value="">选择目标板块</option>
+                        <option value="">合并到…</option>
                         {mergeCandidates.map((b) => (
                           <option key={b.id} value={b.id}>
                             {b.title}
@@ -1176,69 +1156,55 @@ export function PlanDetailPage() {
                       >
                         合并
                       </button>
-                    </div>
-                  </div>
-                ) : null}
-
-                <div className="block-cover">
-                  <div className="field-label">板块背景图</div>
-                  <div className="block-cover-preview compact">
-                    {activeBlock.cover_url ? (
-                      <img src={mediaSrc(activeBlock.cover_url) || ''} alt="" />
-                    ) : (
-                      <div className="cover-empty">无背景图</div>
-                    )}
-                  </div>
-                  <div className="cover-url-row">
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => blockCoverRef.current?.click()}
-                    >
-                      上传板块图
-                    </button>
-                    <input
-                      ref={blockCoverRef}
-                      type="file"
-                      hidden
-                      accept="image/*"
-                      onChange={(e) => void onUploadBlockCover(e.target.files?.[0] || null)}
-                    />
-                    {activeBlock.cover_url ? (
-                      <button
-                        type="button"
-                        className="danger"
-                        disabled={saving}
-                        onClick={() => {
-                          setBlockCoverUrlDraft('')
-                          void saveBlock({ cover_url: null }).then(() => setNotice('已清除板块背景'))
-                        }}
-                      >
-                        清除
-                      </button>
-                    ) : null}
-                  </div>
-                  <details className="cover-url-fold">
-                    <summary>使用图片外链</summary>
-                    <div className="cover-url-row">
-                      <input
-                        value={blockCoverUrlDraft}
-                        placeholder="https://… 外链"
-                        onChange={(e) => setBlockCoverUrlDraft(e.target.value)}
-                      />
-                      <button type="button" disabled={saving} onClick={() => void saveBlockCoverUrl()}>
-                        保存外链
-                      </button>
-                    </div>
-                  </details>
+                    </>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="danger"
+                    disabled={saving}
+                    onClick={() => void removeBlock(activeBlock)}
+                  >
+                    删除板块
+                  </button>
                 </div>
+              </div>
+              <div className="chip-row">
+                {MUSCLES.map((m) => {
+                  const on = (activeBlock.muscles || []).includes(m)
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      className={on ? 'on' : ''}
+                      onClick={() => {
+                        const muscles = toggleTag(activeBlock.muscles || [], m)
+                        setPlan({
+                          ...plan,
+                          blocks: plan.blocks.map((b) =>
+                            b.id === activeBlock.id ? { ...b, muscles } : b,
+                          ),
+                        })
+                        void saveBlock({ muscles })
+                      }}
+                    >
+                      {m}
+                    </button>
+                  )
+                })}
               </div>
 
               <div className="panel-head">
                 <h2>动作行</h2>
-                <button type="button" onClick={() => void addExercise()} disabled={saving}>
-                  + 加一行
-                </button>
+                <div className="panel-actions">
+                  {showFillBlanks ? (
+                    <button type="button" disabled={saving} onClick={() => void fillBlankPrescription()}>
+                      补齐空白组次
+                    </button>
+                  ) : null}
+                  <button type="button" onClick={() => void addExercise()} disabled={saving}>
+                    + 加一行
+                  </button>
+                </div>
               </div>
 
               <div className="ex-table-wrap">
@@ -1256,7 +1222,7 @@ export function PlanDetailPage() {
                         </>
                       ) : null}
                       <th>组</th>
-                      <th>次数</th>
+                      <th>次数 / 时长</th>
                       <th>热身组</th>
                       {!isFixed ? <th>备选</th> : null}
                       <th></th>

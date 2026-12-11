@@ -591,56 +591,92 @@ export function ExerciseDetailPage() {
             />
           </div>
 
-          <details className="legacy-frames">
-            <summary>
-              静态起止图（兜底）· {[startUrl, endUrl].filter(Boolean).length}/2
-            </summary>
-            <div className="frame-grid">
-              {(['start', 'end'] as const).map((role) => {
-                const url = role === 'start' ? startUrl : endUrl
-                return (
-                  <div key={role} className="frame-card">
-                    <div className="frame-thumb">
-                      {url ? <img src={url} alt="" /> : <span>空</span>}
-                    </div>
-                    <div className="frame-meta">
-                      <b>{ROLE_LABELS[role] || role}</b>
-                      <div className="frame-actions">
-                        <button
-                          type="button"
-                          className="secondary"
-                          disabled={mediaBusy}
-                          onClick={() => {
-                            setPendingFrameRole(role)
-                            frameFileRef.current?.click()
-                          }}
-                        >
-                          {url ? '替换' : '上传'}
-                        </button>
-                        {url ? (
+          {hasDemo ? (
+            <div className="legacy-frames cover-only">
+              <div className="cover-frame-row">
+                <div className="frame-thumb">
+                  {startUrl ? <img src={startUrl} alt="" /> : <span>空</span>}
+                </div>
+                <div className="cover-frame-meta">
+                  <b>列表封面图（自动截帧）</b>
+                  <div className="frame-actions">
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={mediaBusy}
+                      onClick={() => {
+                        setPendingFrameRole('start')
+                        frameFileRef.current?.click()
+                      }}
+                    >
+                      {startUrl ? '替换' : '上传'}
+                    </button>
+                    {startUrl ? (
+                      <button
+                        type="button"
+                        className="secondary danger"
+                        disabled={mediaBusy}
+                        onClick={() => void onClearRole('start', '列表封面图')}
+                      >
+                        清空
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <details className="legacy-frames">
+              <summary>
+                静态起止图（兜底）· {[startUrl, endUrl].filter(Boolean).length}/2
+              </summary>
+              <div className="frame-grid">
+                {(['start', 'end'] as const).map((role) => {
+                  const url = role === 'start' ? startUrl : endUrl
+                  return (
+                    <div key={role} className="frame-card">
+                      <div className="frame-thumb">
+                        {url ? <img src={url} alt="" /> : <span>空</span>}
+                      </div>
+                      <div className="frame-meta">
+                        <b>{ROLE_LABELS[role] || role}</b>
+                        <div className="frame-actions">
                           <button
                             type="button"
-                            className="secondary danger"
+                            className="secondary"
                             disabled={mediaBusy}
-                            onClick={() => void onClearRole(role, ROLE_LABELS[role] || role)}
+                            onClick={() => {
+                              setPendingFrameRole(role)
+                              frameFileRef.current?.click()
+                            }}
                           >
-                            清空
+                            {url ? '替换' : '上传'}
                           </button>
-                        ) : null}
+                          {url ? (
+                            <button
+                              type="button"
+                              className="secondary danger"
+                              disabled={mediaBusy}
+                              onClick={() => void onClearRole(role, ROLE_LABELS[role] || role)}
+                            >
+                              清空
+                            </button>
+                          ) : null}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                )
-              })}
-            </div>
-            <input
-              ref={frameFileRef}
-              type="file"
-              hidden
-              accept="image/*,.jpg,.jpeg,.png,.webp,.gif"
-              onChange={(e) => void onPickFile(pendingFrameRole, e.target.files?.[0] || null)}
-            />
-          </details>
+                  )
+                })}
+              </div>
+            </details>
+          )}
+          <input
+            ref={frameFileRef}
+            type="file"
+            hidden
+            accept="image/*,.jpg,.jpeg,.png,.webp,.gif"
+            onChange={(e) => void onPickFile(pendingFrameRole, e.target.files?.[0] || null)}
+          />
         </section>
 
         <section className="panel">

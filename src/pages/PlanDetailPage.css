@@ -79,9 +79,7 @@
 }
 
 .plan-detail .cover-box img,
-.plan-detail .cover-empty,
-.plan-detail .block-cover-preview img,
-.plan-detail .block-cover-preview .cover-empty {
+.plan-detail .cover-empty {
   width: 100%;
   aspect-ratio: 16 / 10;
   border-radius: var(--r-md);
@@ -135,48 +133,8 @@
   font-size: 13px;
 }
 
-.plan-detail .block-cover {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-}
-
-.plan-detail .block-cover-preview {
-  max-width: 280px;
-  margin-bottom: 8px;
-}
-
-.plan-detail .block-cover-preview.compact {
-  max-width: 160px;
-}
-
-.plan-detail .merge-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 4px;
-}
-
-.plan-detail .merge-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-}
-
-.plan-detail .merge-row select {
-  min-width: 160px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  background: var(--bg);
-  padding: 8px 10px;
-  color: var(--text-1);
-  font-size: 13px;
-}
-
 .plan-detail .cover-box button,
 .plan-detail .panel-head button,
-.plan-detail .block-ops button,
 .plan-detail .exercise-panel button {
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
@@ -224,6 +182,7 @@
 .plan-detail .meta-grid select,
 .plan-detail .meta-grid textarea,
 .plan-detail .block-edit input,
+.plan-detail .block-toolbar input,
 .plan-detail .ex-table-wrap input,
 .plan-detail .ex-table-wrap select,
 .plan-detail .picker input {
@@ -276,14 +235,70 @@
 }
 
 .plan-detail .editor {
-  display: grid;
-  min-height: 420px;
-  grid-template-columns: 280px 1fr;
-  gap: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
 }
 
-.plan-detail .blocks,
+.plan-detail .block-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.plan-detail .block-tabs {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.plan-detail .block-tabs button,
+.plan-detail .add-block {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  padding: 6px 12px;
+  color: var(--text-1);
+  cursor: pointer;
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+
+.plan-detail .block-tabs button.on {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
+  color: var(--accent-text);
+}
+
+.plan-detail .tab-count {
+  min-width: 1.2em;
+  border-radius: 999px;
+  background: var(--surface-2);
+  padding: 0 6px;
+  color: var(--text-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  text-align: center;
+}
+
+.plan-detail .block-tabs button.on .tab-count {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent-text);
+}
+
 .plan-detail .exercise-panel {
+  width: 100%;
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   background: var(--surface);
@@ -302,62 +317,48 @@
   font-size: var(--fs-title);
 }
 
-.plan-detail .blocks ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.plan-detail .blocks li {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 6px;
-  margin-bottom: 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  padding: 8px;
-}
-
-.plan-detail .blocks li.on {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-}
-
-.plan-detail .block-main {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  border: 0;
-  background: transparent;
-  padding: 0;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.plan-detail .block-main strong {
-  color: var(--text-1);
-  font-size: 13px;
-}
-
-.plan-detail .block-main span {
-  color: var(--text-3);
-  font-size: 11px;
-}
-
-.plan-detail .block-ops {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
 .plan-detail .danger {
   color: #ff8d7a !important;
 }
 
-.plan-detail .block-edit {
+.plan-detail .block-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
+}
+
+.plan-detail .block-toolbar > input {
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+
+.plan-detail .block-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.plan-detail .block-tools select {
+  min-width: 140px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  padding: 8px 10px;
+  color: var(--text-1);
+  font-size: 13px;
+}
+
+.plan-detail .panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plan-detail .dash {
+  color: var(--text-3);
 }
 
 .plan-detail .ex-table-wrap {
@@ -386,6 +387,10 @@
 
 .plan-detail .tiny {
   width: 64px;
+}
+
+.plan-detail .tiny.reps {
+  width: 88px;
 }
 
 .plan-detail .alts {
@@ -555,7 +560,6 @@
 
 @media (max-width: 1100px) {
   .plan-detail .meta-panel,
-  .plan-detail .editor,
   .plan-detail .meta-grid {
     grid-template-columns: 1fr;
   }
