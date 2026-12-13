@@ -212,6 +212,75 @@
   font-size: var(--fs-label);
 }
 
+.plan-detail .field-label-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.plan-detail .field-label-row .field-label {
+  margin-bottom: 0;
+}
+
+.plan-detail .meta-grid .meta-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.plan-detail .field-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.plan-detail .text-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--accent-text);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.plan-detail .meta-dirty-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  border-radius: var(--r-md);
+  background: var(--surface);
+  padding: 8px 12px;
+  color: var(--text-1);
+  font-size: var(--fs-meta);
+}
+
+.plan-detail .meta-dirty-bar .grow {
+  flex: 1;
+}
+
+.plan-detail .meta-dirty-bar button.ghost {
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  padding: 6px 10px;
+  color: var(--text-1);
+  cursor: pointer;
+  font-size: var(--fs-meta);
+}
+
 .plan-detail .chip-row {
   display: flex;
   flex-wrap: wrap;

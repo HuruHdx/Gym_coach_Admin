@@ -9,6 +9,8 @@ import { MediaPoolPage } from './pages/MediaPoolPage'
 import { PlanDetailPage } from './pages/PlanDetailPage'
 import { PlansPage } from './pages/PlansPage'
 import { AiOpsPage } from './pages/AiOpsPage'
+import { EvalComparePage } from './pages/EvalComparePage'
+import { EvalRunDetailPage } from './pages/EvalRunDetailPage'
 import { StudioMobileUploadPage } from './pages/StudioMobileUploadPage'
 import { StudioPage } from './pages/StudioPage'
 
@@ -36,6 +38,8 @@ export default function App() {
           <Route path="/studio" element={<StudioPage />} />
           <Route path="/video-studio" element={<Navigate to="/studio" replace />} />
           <Route path="/eval" element={<AiOpsPage />} />
+          <Route path="/eval/runs/:id" element={<EvalRunDetailPage />} />
+          <Route path="/eval/compare" element={<EvalComparePage />} />
           <Route path="/ai-ops" element={<Navigate to="/eval" replace />} />
         </Route>
       </Route>

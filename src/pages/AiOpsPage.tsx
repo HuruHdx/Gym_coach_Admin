@@ -6,11 +6,13 @@ import {
   createEvalCandidate,
   diagnoseAiOpsMiss,
   discardAiOpsFeedback,
+  evalRunStreamUrl,
   fetchAiOpsFeedbacks,
   fetchAiOpsMisses,
   fetchAiOpsPlanGaps,
   fetchEvalCandidates,
   fetchEvalOverview,
+  fetchEvalRuns,
   fetchExercises,
   forceFixedEvalCandidate,
   patchEvalCandidate,
@@ -18,6 +20,7 @@ import {
   rejectEvalCandidate,
   resolveAiOpsMiss,
   runEvalSuiteCase,
+  startEvalRun,
   trialEvalCandidate,
   type AiOpsFeedbackItem,
   type AiOpsMissDiagnose,
@@ -26,14 +29,15 @@ import {
   type EvalAssertion,
   type EvalCaseCandidate,
   type EvalOverview,
+  type EvalRunRecord,
   type EvalSuiteCase,
   type ExerciseListItem,
   type SuiteRunResult,
 } from '../lib/api'
 import './AiOpsPage.css'
 
-type MainTab = 'eval' | 'suites' | 'gaps'
-type ReviewView = 'inbox' | 'reproduced' | 'fixed' | 'promoted'
+type MainTab = 'scoreboard' | 'eval' | 'suites' | 'gaps'
+type ReviewView = 'inbox' | 'reproduced' | 'fixed' | 'promoted' | 'rejected'
 type SuiteFilter = 'all' | 'l1_single' | 'l1_thread' | 'l2_badcase'
 type MissFilter = 'pending' | 'done'
 
@@ -42,6 +46,28 @@ const FUNNEL_STEPS: Array<{ id: ReviewView; title: string; sub: string }> = [
   { id: 'reproduced', title: '② 待修 Bug', sub: '已复现 · 待改代码' },
   { id: 'fixed', title: '③ 待入回归集', sub: '已修复 · 确认收录' },
   { id: 'promoted', title: '④ 已入回归集', sub: 'L2 黄金护栏' },
+  { id: 'rejected', title: '⑤ 已归档', sub: '已忽略的历史候选' },
+]
+
+const METRIC_LABELS: Record<string, string> = {
+  routing: '意图路由',
+  retrieval: '检索召回',
+  safety: '安全红线',
+  plan: '排课质量',
+  expertise: '专业营养',
+  memory: '记忆多轮',
+  qa_quality: '问答口吻',
+  completeness: '回答完整',
+  contract: '协议底盘',
+}
+
+const SUITE_RUN_OPTIONS = [
+  { value: 'smoke', label: '黄金冒烟 (Gold)' },
+  { value: 'v2_single', label: 'v2 全量单轮 (49 题)' },
+  { value: 'core_single', label: 'L1 核心单轮' },
+  { value: 'core_long', label: 'L1 多轮与采纳' },
+  { value: 'fat_loss', label: '减脂专项回归' },
+  { value: 'multi_intent', label: '多意图回归' },
 ]
 
 const SUITE_LABEL: Record<string, string> = {
@@ -171,9 +197,16 @@ function formatMs(ms: number | null | undefined): string {
 
 export function AiOpsPage() {
   const navigate = useNavigate()
-  const [tab, setTab] = useState<MainTab>('eval')
+  const [tab, setTab] = useState<MainTab>('scoreboard')
   const [reviewView, setReviewView] = useState<ReviewView>('inbox')
   const [missFilter, setMissFilter] = useState<MissFilter>('pending')
+
+  const [evalRuns, setEvalRuns] = useState<EvalRunRecord[]>([])
+  const [activeRun, setActiveRun] = useState<EvalRunRecord | null>(null)
+  const [runModalOpen, setRunModalOpen] = useState(false)
+  const [runSuite, setRunSuite] = useState('smoke')
+  const [runTier, setRunTier] = useState('gold')
+  const [runRepeat, setRunRepeat] = useState(1)
 
   const [overview, setOverview] = useState<EvalOverview | null>(null)
   const [feedbacks, setFeedbacks] = useState<AiOpsFeedbackItem[]>([])
@@ -209,7 +242,11 @@ export function AiOpsPage() {
 
   const loadOverview = useCallback(async () => {
     try {
-      setOverview(await fetchEvalOverview())
+      const [ov, runsRes] = await Promise.all([fetchEvalOverview(), fetchEvalRuns(20)])
+      setOverview(ov)
+      setEvalRuns(runsRes.items)
+      const running = runsRes.items.find((r) => r.status === 'queued' || r.status === 'running') || null
+      setActiveRun(running)
     } catch {
       // ignore transient error
     }
@@ -281,6 +318,28 @@ export function AiOpsPage() {
   useEffect(() => {
     void loadOverview()
   }, [loadOverview])
+
+  useEffect(() => {
+    if (!activeRun || (activeRun.status !== 'queued' && activeRun.status !== 'running')) return
+    const es = new EventSource(evalRunStreamUrl(activeRun.id), { withCredentials: true })
+    es.onmessage = (ev) => {
+      try {
+        const next = JSON.parse(ev.data) as EvalRunRecord
+        setActiveRun(next)
+        setEvalRuns((prev) => prev.map((r) => (r.id === next.id ? next : r)))
+        if (next.status === 'completed' || next.status === 'failed' || next.status === 'canceled') {
+          es.close()
+          void loadOverview()
+        }
+      } catch {
+        // ignore parse glitch
+      }
+    }
+    es.onerror = () => {
+      es.close()
+    }
+    return () => es.close()
+  }, [activeRun?.id, activeRun?.status, loadOverview])
 
   useEffect(() => {
     if (tab === 'eval') {
@@ -462,18 +521,37 @@ export function AiOpsPage() {
     }
   }
 
-  async function onTrial() {
+  async function onTrial(runs = 1) {
     if (!selectedCase) return
     setBusy(true)
     setError('')
     try {
-      const updated = await trialEvalCandidate(selectedCase.id)
+      const updated = await trialEvalCandidate(selectedCase.id, runs)
       applyCase(updated)
       if (updated.status === 'reproduced' || updated.status === 'fixed') {
         await refreshEval()
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '试跑失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function onStartBatchEval() {
+    setBusy(true)
+    setError('')
+    try {
+      const created = await startEvalRun({
+        suite: runSuite,
+        tier_filter: runTier === 'all' ? null : runTier,
+        repeat_count: runRepeat,
+      })
+      setActiveRun(created)
+      setEvalRuns((prev) => [created, ...prev])
+      setRunModalOpen(false)
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : '发起批量评测失败')
     } finally {
       setBusy(false)
     }
@@ -576,7 +654,8 @@ export function AiOpsPage() {
     if (view === 'inbox') return c.pending_feedbacks
     if (view === 'reproduced') return c.reproduced
     if (view === 'fixed') return c.fixed
-    return c.promoted
+    if (view === 'promoted') return c.promoted
+    return 0
   }
 
   return (
@@ -590,6 +669,16 @@ export function AiOpsPage() {
       </div>
 
       <nav className="nav-tabs" aria-label="评测中心模块">
+        <button
+          type="button"
+          className={`nav-tab ${tab === 'scoreboard' ? 'on' : ''}`}
+          onClick={() => setTab('scoreboard')}
+        >
+          成绩单
+          {evalRuns[0] ? (
+            <span className="tab-pill num">{(evalRuns[0].pass_rate * 100).toFixed(0)}%</span>
+          ) : null}
+        </button>
         <button
           type="button"
           className={`nav-tab ${tab === 'eval' ? 'on' : ''}`}
@@ -611,12 +700,23 @@ export function AiOpsPage() {
           className={`nav-tab ${tab === 'gaps' ? 'on' : ''}`}
           onClick={() => setTab('gaps')}
         >
-          词库缺口
+          检索缺口
           <span className="tab-pill num">{gapTodoCount}</span>
         </button>
       </nav>
 
       {error ? <div className="state error">{error}</div> : null}
+
+      {tab === 'scoreboard' ? (
+        <ScoreboardPane
+          runs={evalRuns}
+          activeRun={activeRun}
+          promptHash={overview?.prompt_hash || ''}
+          onOpenRunModal={() => setRunModalOpen(true)}
+          onNavigateRun={(id) => navigate(`/eval/runs/${id}`)}
+          onNavigateCompare={(baseId, targetId) => navigate(`/eval/compare?base_id=${baseId}&target_id=${targetId}`)}
+        />
+      ) : null}
 
       {tab === 'eval' ? (
         <>
@@ -714,7 +814,7 @@ export function AiOpsPage() {
               onReplaceFile={setReplaceFile}
               onDiscard={() => void onDiscardFb()}
               onGenerate={(note) => void onGenerate(note)}
-              onTrial={() => void onTrial()}
+              onTrial={(runs) => void onTrial(runs)}
               onSave={() => void onSaveAssertions()}
               onPromote={() => void onPromote()}
               onReject={() => void onRejectCase()}
@@ -940,6 +1040,60 @@ export function AiOpsPage() {
         </>
       ) : null}
 
+      {runModalOpen ? (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 90 }}>
+          <div className="section-card" style={{ width: 420, maxWidth: '92vw', padding: 20 }}>
+            <div className="section-head">
+              <h2 className="section-title">发起批量评测</h2>
+              <button type="button" className="ghost" onClick={() => setRunModalOpen(false)}>
+                关闭
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span className="muted">评测套件</span>
+                <select
+                  value={runSuite}
+                  onChange={(e) => {
+                    const v = e.target.value
+                    setRunSuite(v)
+                    setRunTier(v === 'smoke' ? 'gold' : 'all')
+                  }}
+                >
+                  {SUITE_RUN_OPTIONS.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span className="muted">题目分层 (tier)</span>
+                <select value={runTier} onChange={(e) => setRunTier(e.target.value)}>
+                  <option value="gold">仅 Gold 黄金题</option>
+                  <option value="all">全部题库</option>
+                </select>
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span className="muted">每题采样次数 (k)</span>
+                <select value={runRepeat} onChange={(e) => setRunRepeat(Number(e.target.value))}>
+                  <option value={1}>×1 次（快速回归）</option>
+                  <option value={3}>×3 次（计算 pass^3 稳定性）</option>
+                </select>
+              </label>
+              <div className="actions" style={{ justifyContent: 'flex-end', marginTop: 6 }}>
+                <button type="button" className="ghost" onClick={() => setRunModalOpen(false)}>
+                  取消
+                </button>
+                <button type="button" className="primary" disabled={busy} onClick={() => void onStartBatchEval()}>
+                  {busy ? '启动中…' : '立即开始'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {createOpen && selectedMiss ? (
         <CreateExerciseModal
           initialNameZh={selectedMiss.display_query}
@@ -972,7 +1126,7 @@ function ReviewPane(props: {
   onReplaceFile: (value: string) => void
   onDiscard: () => void
   onGenerate: (note?: string) => void
-  onTrial: () => void
+  onTrial: (runs?: number) => void
   onSave: () => void
   onPromote: () => void
   onReject: () => void
@@ -1057,14 +1211,22 @@ function ReviewPane(props: {
                   <button type="button" className="primary" disabled={props.busy} onClick={props.onPromote}>
                     {props.replaceFile ? '替换旧题入回归集' : '收录进 L2 回归集'}
                   </button>
-                  <button type="button" className="ghost" disabled={props.busy} onClick={props.onTrial}>
-                    再试跑一次
+                  <button type="button" className="ghost" disabled={props.busy} onClick={() => props.onTrial(1)}>
+                    试跑 ×1
+                  </button>
+                  <button type="button" className="ghost" disabled={props.busy} onClick={() => props.onTrial(3)}>
+                    复跑 ×3
                   </button>
                 </>
               ) : (
-                <button type="button" className="primary" disabled={props.busy} onClick={props.onTrial}>
-                  执行回放试跑
-                </button>
+                <>
+                  <button type="button" className="primary" disabled={props.busy} onClick={() => props.onTrial(1)}>
+                    执行回放试跑
+                  </button>
+                  <button type="button" className="ghost" disabled={props.busy} onClick={() => props.onTrial(3)}>
+                    复跑 ×3
+                  </button>
+                </>
               )}
               {candidate.status === 'reproduced' ? (
                 <button type="button" className="ghost" onClick={props.onCopy}>
@@ -1579,6 +1741,16 @@ function SuitesPane(props: {
                         </div>
                       </div>
                     ))}
+                    {props.runResult.results.length ? (
+                      <div className="trial-run" style={{ marginTop: 8 }}>
+                        {props.runResult.results.map((r, idx) => (
+                          <div key={idx} className="muted">
+                            {r.pass ? '✅' : '❌'} {r.metric ? `[${DIM_LABEL[r.metric] || r.metric}] ` : ''}
+                            {r.reason || r.value || ''}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
                 ) : (
                   <div className="trial-run">
@@ -1619,5 +1791,206 @@ function SuitesPane(props: {
         ) : null}
       </div>
     </>
+  )
+}
+
+function ScoreboardPane(props: {
+  runs: EvalRunRecord[]
+  activeRun: EvalRunRecord | null
+  promptHash: string
+  onOpenRunModal: () => void
+  onNavigateRun: (id: number) => void
+  onNavigateCompare: (baseId: number, targetId: number) => void
+}) {
+  const completedRuns = props.runs.filter((r) => r.status === 'completed')
+  const latest = completedRuns[0] || props.runs[0] || null
+  const prev = completedRuns[1] || null
+  const mMap = latest?.metrics_summary?.metrics || {}
+  const prevMap = prev?.metrics_summary?.metrics || {}
+  const domMap = latest?.metrics_summary?.domains || {}
+  const topFails = latest?.metrics_summary?.top_fail_labels || []
+  const lat = latest?.metrics_summary?.latency
+  const tokens = latest?.metrics_summary?.token_usage
+
+  const verdictBadge = (verdict: string) =>
+    verdict === 'pass' ? 'ok' : verdict === 'warn' ? 'wait' : verdict === 'fail' ? 'danger' : ''
+
+  return (
+    <div style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14, paddingRight: 4, minHeight: 0 }}>
+      {props.activeRun && (props.activeRun.status === 'queued' || props.activeRun.status === 'running') ? (
+        <div className="section-card" style={{ borderColor: 'var(--accent)' }}>
+          <div className="section-head">
+            <strong>
+              正在执行评测 #{props.activeRun.id}（{props.activeRun.suite}
+              {props.activeRun.repeat_count > 1 ? ` · ×${props.activeRun.repeat_count}` : ''}）
+            </strong>
+            <span className="badge wait num">
+              已完成 {props.activeRun.done_cases} 题 · 通过 {props.activeRun.passed_cases} 题
+            </span>
+          </div>
+          <div className="muted">通过 SSE 实时追踪进度，完成后将自动刷新 9 维成绩单与门禁判定。</div>
+        </div>
+      ) : null}
+
+      <div className="section-card">
+        <div className="section-head">
+          <div>
+            <h2 className="section-title">门禁总览 · 9 维质量大盘</h2>
+            <div className="muted num" style={{ marginTop: 4 }}>
+              当前 Prompt/工具指纹 {props.promptHash || '—'}
+              {latest ? ` · 主被测 ${latest.target_model || '—'} · 裁判 ${latest.judge_model || '—'}` : ''}
+              {lat?.p50_ms != null ? ` · P50 ${lat.p50_ms}ms / P95 ${lat.p95_ms ?? '—'}ms` : ''}
+              {tokens?.total ? ` · Tokens ${tokens.total}` : ''}
+            </div>
+          </div>
+          <div className="actions">
+            {latest && prev ? (
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => props.onNavigateCompare(prev.id, latest.id)}
+              >
+                对比上次 (#{prev.id}→#{latest.id})
+              </button>
+            ) : null}
+            <button type="button" className="primary" onClick={props.onOpenRunModal}>
+              发起评测
+            </button>
+          </div>
+        </div>
+
+        {latest ? (
+          <>
+            <div className="badge-row" style={{ marginBottom: 12 }}>
+              <span className={`badge ${verdictBadge(latest.gate_verdict)}`}>
+                门禁：{latest.gate_verdict.toUpperCase()}
+              </span>
+              <span className="meta-chip num">
+                总通过 {latest.passed_cases}/{latest.total_cases} ({(latest.pass_rate * 100).toFixed(1)}%)
+              </span>
+              {latest.pass_power_k != null ? (
+                <span className="meta-chip num">
+                  pass^{latest.repeat_count}: {(latest.pass_power_k * 100).toFixed(1)}% · pass@{latest.repeat_count}:{' '}
+                  {((latest.pass_at_k ?? 0) * 100).toFixed(1)}%
+                </span>
+              ) : null}
+              {latest.gate_reasons.map((r, i) => (
+                <span key={i} className="badge danger">
+                  {r}
+                </span>
+              ))}
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(145px, 1fr))', gap: 10 }}>
+              {Object.entries(METRIC_LABELS).map(([key, label]) => {
+                const cur = mMap[key]
+                const old = prevMap[key]
+                const delta =
+                  cur?.rate != null && old?.rate != null ? cur.rate - old.rate : null
+                return (
+                  <div key={key} className="section-card" style={{ padding: 10 }}>
+                    <div className="muted" style={{ fontSize: 12 }}>
+                      {label}
+                    </div>
+                    <div className="num" style={{ fontSize: 20, fontWeight: 700, marginTop: 2 }}>
+                      {cur?.rate != null ? `${(cur.rate * 100).toFixed(1)}%` : '—'}
+                    </div>
+                    <div className="muted num" style={{ fontSize: 12 }}>
+                      {cur ? `${cur.passed}/${cur.total}` : '0/0'}
+                      {delta != null ? (
+                        <span style={{ marginLeft: 6, color: delta >= 0 ? '#22c55e' : '#ef4444' }}>
+                          {delta >= 0 ? '+' : ''}
+                          {(delta * 100).toFixed(1)}%
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </>
+        ) : (
+          <div className="empty">暂无批量评测记录，点击右上角「发起评测」跑第一版黄金基准。</div>
+        )}
+      </div>
+
+      {Object.keys(domMap).length || topFails.length ? (
+        <div className="layout" style={{ flex: '0 0 auto' }}>
+          <section className="section-card">
+            <h2 className="section-title" style={{ marginBottom: 10 }}>
+              分领域通过率分布
+            </h2>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: 8 }}>
+              {Object.entries(domMap).map(([dom, stat]) => (
+                <div key={dom} className="section-card" style={{ padding: 8 }}>
+                  <div style={{ fontWeight: 600, fontSize: 13 }}>{DIM_LABEL[dom] || dom}</div>
+                  <div className="num" style={{ fontSize: 16 }}>
+                    {stat.rate != null ? `${(stat.rate * 100).toFixed(1)}%` : '—'}
+                  </div>
+                  <div className="muted num" style={{ fontSize: 12 }}>
+                    {stat.passed}/{stat.total} 题
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="section-card">
+            <h2 className="section-title" style={{ marginBottom: 10 }}>
+              高频失分标签
+            </h2>
+            {topFails.length ? (
+              <ul className="checkpoint-list">
+                {topFails.map((f) => (
+                  <li key={f.label} className="checkpoint-item">
+                    <span>{f.label}</span>
+                    <span className="badge danger num">{f.count} 次</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className="muted">本轮无失败标签 🎉</div>
+            )}
+          </section>
+        </div>
+      ) : null}
+
+      <div className="section-card">
+        <div className="section-head">
+          <h2 className="section-title">历史评测运行（最近 {props.runs.length} 次）</h2>
+          {completedRuns.length >= 2 ? (
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => props.onNavigateCompare(completedRuns[1].id, completedRuns[0].id)}
+            >
+              进入对比视图
+            </button>
+          ) : null}
+        </div>
+        <div className="list" style={{ maxHeight: 320 }}>
+          {props.runs.map((r) => (
+            <div key={r.id} className="row" style={{ cursor: 'default' }}>
+              <div>
+                <div className="row-title num">
+                  #{r.id} · {r.suite} {r.tier_filter ? `(${r.tier_filter})` : ''} · hash {r.prompt_hash || '—'}
+                </div>
+                <div className="row-meta num">
+                  {r.passed_cases}/{r.total_cases} ({(r.pass_rate * 100).toFixed(1)}%)
+                  {r.pass_power_k != null ? ` · pass^${r.repeat_count} ${(r.pass_power_k * 100).toFixed(1)}%` : ''} ·{' '}
+                  {r.status}
+                </div>
+              </div>
+              <div className="actions">
+                <span className={`badge ${verdictBadge(r.gate_verdict)}`}>{r.gate_verdict}</span>
+                <button type="button" className="ghost" onClick={() => props.onNavigateRun(r.id)}>
+                  查看详情
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
   )
 }

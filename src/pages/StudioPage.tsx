@@ -49,8 +49,9 @@ const STEP_LABELS = ['已入库', '已下载', '字幕', '切动作', '发布'] 
 const DEMO_MIN_SEC = 2
 const DEMO_MAX_SEC = 15
 const HIGHLIGHT_MIN_SEC = 5
-const HIGHLIGHT_MAX_SEC = 180
-const HIGHLIGHT_DEFAULT_CAP = 120
+const HIGHLIGHT_WARN_SEC = 180
+const HIGHLIGHT_MAX_SEC = 600
+const HIGHLIGHT_DEFAULT_CAP = 600
 /**
  * 微调窗口：选区大约只占中间 28%，左右留白。
  * 不再把窗口卡在 90s——选区一长就会铺满整条，两端贴边只能整段拖。
@@ -702,6 +703,7 @@ export function StudioPage() {
   })
 
   // 工作台
+  const [clipMode, setClipMode] = useState<'demo' | 'highlight'>('demo')
   const [sel, setSel] = useState<Sel>(null)
   /** 微调轴窗口（相对总长放大）；拖微调时不随选区抖动重算 */
   const [zoomView, setZoomView] = useState<{ start: number; end: number } | null>(null)
@@ -729,6 +731,8 @@ export function StudioPage() {
   /** 一键切 / 切出示范：缺示范时顺手补库（不盖已有） */
   const [autoFillLibrary, setAutoFillLibrary] = useState(true)
   const [batchClipProgress, setBatchClipProgress] = useState<{ done: number; total: number } | null>(null)
+  const [clippingRows, setClippingRows] = useState<Record<string, { start: number; end: number; startedAt: number }>>({})
+  const [, setClipTick] = useState(0)
   const [selLooping, setSelLooping] = useState(false)
   const [rightMoreOpen, setRightMoreOpen] = useState(false)
   const [selMoreOpen, setSelMoreOpen] = useState(false)
@@ -1132,6 +1136,29 @@ export function StudioPage() {
     setDraft((prev) => mapRows(prev, rowId, patch))
   }
 
+  function syncSelToActiveRow(range: { start: number; end: number } | null, rowId: string | null = activeRowId) {
+    if (!range || !rowId) return
+    const target = flatRows(draftRef.current).find((r) => r.ex.id === rowId)?.ex
+    if (!target) return
+    const start = Number(range.start.toFixed(2))
+    const end = Number(range.end.toFixed(2))
+    if (clipMode === 'highlight') {
+      const prevHl = target.highlight_snippet || {}
+      if (prevHl.start === start && prevHl.end === end) return
+      patchExercise(rowId, { highlight_snippet: { ...prevHl, start, end } })
+      return
+    }
+    const prevSnip = target.snippet || {}
+    if (prevSnip.start === start && prevSnip.end === end) return
+    patchExercise(rowId, { snippet: { ...prevSnip, start, end } })
+  }
+
+  useEffect(() => {
+    if (!Object.keys(clippingRows).length) return
+    const timer = window.setInterval(() => setClipTick((n) => n + 1), 500)
+    return () => window.clearInterval(timer)
+  }, [clippingRows])
+
   function removeExerciseRow(rowId: string) {
     const row = rows.find((r) => r.ex.id === rowId)?.ex
     const label = row?.spoken_name || row?.exercise_name || '这一项'
@@ -1255,33 +1282,35 @@ export function StudioPage() {
   }
 
   function nudgeSel(edge: 'start' | 'end' | 'both', delta: number) {
-    setSel((prev) => {
-      if (!prev || duration <= 0) return prev
-      if (edge === 'both') {
-        const len = prev.end - prev.start
-        let start = prev.start + delta
-        let end = prev.end + delta
-        if (start < 0) {
-          end = len
-          start = 0
-        }
-        if (end > duration) {
-          end = duration
-          start = Math.max(0, end - len)
-        }
-        if (end - start < 0.3) return prev
-        const next = { start, end }
+    if (!sel || duration <= 0) return
+    let next: { start: number; end: number } | null = null
+    if (edge === 'both') {
+      const len = sel.end - sel.start
+      let start = sel.start + delta
+      let end = sel.end + delta
+      if (start < 0) {
+        end = len
+        start = 0
+      }
+      if (end > duration) {
+        end = duration
+        start = Math.max(0, end - len)
+      }
+      if (end - start >= 0.3) {
+        next = { start, end }
         lockZoomAround(next)
         seekTo(start)
-        return next
       }
-      if (edge === 'start') {
-        const start = Math.max(0, Math.min(prev.end - 0.3, prev.start + delta))
-        return { start, end: prev.end }
-      }
-      const end = Math.min(duration, Math.max(prev.start + 0.3, prev.end + delta))
-      return { start: prev.start, end }
-    })
+    } else if (edge === 'start') {
+      const start = Math.max(0, Math.min(sel.end - 0.3, sel.start + delta))
+      next = { start, end: sel.end }
+    } else {
+      const end = Math.min(duration, Math.max(sel.start + 0.3, sel.end + delta))
+      next = { start: sel.start, end }
+    }
+    if (!next) return
+    setSel(next)
+    syncSelToActiveRow(next)
   }
 
   function defaultSelAround(at: number): { start: number; end: number } {
@@ -1291,23 +1320,52 @@ export function StudioPage() {
     return { start, end: Math.max(start + DEMO_MIN_SEC, end) }
   }
 
-  /** 点清单 / 锚点：定位视频+波形并自动循环播放该段（不滚页面） */
+  function rangeForRow(ex: StudioExerciseDraft, mode: 'demo' | 'highlight' = clipMode): { start: number; end: number } | null {
+    if (mode === 'highlight') {
+      if (ex.highlight_snippet?.start != null && ex.highlight_snippet?.end != null) {
+        const s = Number(ex.highlight_snippet.start)
+        const e = Number(ex.highlight_snippet.end)
+        if (Number.isFinite(s) && Number.isFinite(e) && e > s) {
+          return { start: Math.max(0, s), end: Math.max(s + 0.3, e) }
+        }
+      }
+      return defaultHighlightSelFor(ex)
+    }
+    if (ex.snippet?.start != null && ex.snippet?.end != null) {
+      const s = Number(ex.snippet.start)
+      const e = Number(ex.snippet.end)
+      if (Number.isFinite(s) && Number.isFinite(e) && e > s) {
+        return { start: Math.max(0, s), end: Math.max(s + 0.3, e) }
+      }
+    }
+    const at = anchorOf(ex)
+    if (at !== undefined) return defaultSelAround(Math.max(0, at))
+    return null
+  }
+
+  function switchClipMode(nextMode: 'demo' | 'highlight') {
+    if (nextMode === clipMode) return
+    stopSelLoop()
+    videoRef.current?.pause()
+    setClipMode(nextMode)
+    const activeEx = activeRowId ? flatRows(draftRef.current).find((r) => r.ex.id === activeRowId)?.ex : undefined
+    if (!activeEx) return
+    const nextRange = rangeForRow(activeEx, nextMode)
+    if (nextRange) {
+      setSel(nextRange)
+      lockZoomAround(nextRange)
+      seekTo(nextRange.start)
+    }
+  }
+
+  /** 点清单 / 锚点：定位视频+波形（动图模式自动循环，完整讲解模式定位起播） */
   function focusRow(ex: StudioExerciseDraft) {
     setActiveRowId(ex.id)
-    let range: { start: number; end: number } | null = null
-    if (ex.snippet?.start != null && ex.snippet?.end != null) {
-      range = { start: Number(ex.snippet.start), end: Number(ex.snippet.end) }
-    } else {
-      const at = anchorOf(ex)
-      if (at !== undefined) range = defaultSelAround(Math.max(0, at))
-    }
-    if (!range) return
-    const start = Math.max(0, range.start)
-    const end = Math.max(start + 0.3, range.end)
-    const next = { start, end }
+    const next = rangeForRow(ex, clipMode)
+    if (!next) return
     setSel(next)
     lockZoomAround(next)
-    playSelection(next, { loop: true })
+    playSelection(next, { loop: clipMode === 'demo' })
   }
 
   function openRowDetail(ex: StudioExerciseDraft) {
@@ -1959,6 +2017,7 @@ export function StudioPage() {
     }
     setSel(next)
     lockZoomAround(next)
+    syncSelToActiveRow(next)
     toast.ok(edge === 'start' ? `起点设为 ${fmtPrecise(next.start)}` : `终点设为 ${fmtPrecise(next.end)}`)
   }
 
@@ -2056,6 +2115,7 @@ export function StudioPage() {
     const next = { start, end }
     setSel(next)
     lockZoomAround(next)
+    syncSelToActiveRow(next)
     seekTo(start)
     playSelection(next)
     return next
@@ -2233,6 +2293,7 @@ export function StudioPage() {
           return null
         }
         lockZoomAround(prev)
+        syncSelToActiveRow(prev)
         playSelection(prev)
         return prev
       })
@@ -2241,6 +2302,7 @@ export function StudioPage() {
     setSel((prev) => {
       if (prev) {
         lockZoomAround(prev)
+        syncSelToActiveRow(prev)
         playSelection(prev)
       }
       return prev
@@ -2379,6 +2441,13 @@ export function StudioPage() {
     }
     const manageBusy = opts?.manageBusy !== false
     if (manageBusy) setBusy(true)
+    const clippedRange = { start: Number(range.start.toFixed(2)), end: Number(range.end.toFixed(2)) }
+    // 切片前立即固化该行选区，切走再回来也不会弹回旧位置
+    patchExercise(ex.id, { snippet: { ...ex.snippet, ...clippedRange } })
+    setClippingRows((prev) => ({
+      ...prev,
+      [ex.id]: { start: clippedRange.start, end: clippedRange.end, startedAt: Date.now() },
+    }))
     try {
       const cover = ex.cover_sec
       const coverSec =
@@ -2433,6 +2502,12 @@ export function StudioPage() {
       if (!opts?.quietToast) toast.err(err instanceof Error ? err.message : '写入示范失败')
       return { ok: false }
     } finally {
+      setClippingRows((prev) => {
+        if (!(ex.id in prev)) return prev
+        const next = { ...prev }
+        delete next[ex.id]
+        return next
+      })
       if (manageBusy) setBusy(false)
     }
   }
@@ -2544,13 +2619,19 @@ export function StudioPage() {
       )
       if (!ok) return
     }
+    const clippedRange = { start: Number(range.start.toFixed(2)), end: Number(range.end.toFixed(2)) }
+    patchExercise(ex.id, { highlight_snippet: clippedRange })
+    setClippingRows((prev) => ({
+      ...prev,
+      [ex.id]: { start: clippedRange.start, end: clippedRange.end, startedAt: Date.now() },
+    }))
     setBusy(true)
     try {
       const res = await attachStudioHighlight({
         task_id: activeId,
         exercise_id: exerciseId || undefined,
-        start: range.start,
-        end: range.end,
+        start: clippedRange.start,
+        end: clippedRange.end,
         row_id: ex.id,
         write_to_library: writeToLibrary,
       })
@@ -2582,8 +2663,37 @@ export function StudioPage() {
     } catch (err: unknown) {
       toast.err(err instanceof Error ? err.message : '写入教学视频失败')
     } finally {
+      setClippingRows((prev) => {
+        if (!(ex.id in prev)) return prev
+        const next = { ...prev }
+        delete next[ex.id]
+        return next
+      })
       setBusy(false)
     }
+  }
+
+  async function onClipHighlightActiveRow() {
+    if (!sel) {
+      toast.err('先在波形上拖一段选区')
+      return
+    }
+    if (!assertHighlightDuration(sel)) return
+    const target = rows.find((r) => r.ex.id === activeRowId)
+    if (!target) {
+      toast.err('请先在右侧点选一行动作')
+      return
+    }
+    const lib = highlightRowLibState(target.ex)
+    const writeToLibrary = Boolean(isExerciseOnly || (lib.kind === 'bound' && target.ex.exercise_id && !target.ex.sku_missing))
+    await onAttachHighlightNow(
+      {
+        ...target.ex,
+        highlight_snippet: { start: sel.start, end: sel.end },
+        attach_highlight: true,
+      },
+      { writeToLibrary, skuHasHighlight: lib.kind === 'bound' ? lib.hasHighlight : undefined },
+    )
   }
 
   function adoptCandidate(ex: StudioExerciseDraft, hit: StudioMatchCandidate | ExerciseListItem) {
@@ -2819,6 +2929,19 @@ export function StudioPage() {
       if (uncutBits.length) {
         lines.push(`提示：${uncutBits.join('；')}——仍可发布，只是 H5 可能没示范图。`)
       }
+    }
+    if (
+      !isExerciseOnly &&
+      (appendMode === 'append' || appendMode === 'compose') &&
+      draft.blocks.length > 1
+    ) {
+      const names = draft.blocks
+        .map((b, i) => (b.title || '').trim() || `板块${i + 1}`)
+        .join('、')
+      const n = draft.blocks.length
+      lines.push(
+        `当前草稿含 ${n} 个板块（${names}），将新增 ${n} 个训练日。如属同一场训练，请先「合并为单板块」。`,
+      )
     }
     if (!window.confirm(lines.join('\n'))) return
     setBusy(true)
@@ -3122,11 +3245,26 @@ export function StudioPage() {
     return (
       <div className="wave-wrap" ref={waveWrapRef}>
         <div className="wave-head">
-          <span>
-            {missingSub
-              ? '视频能看，但还没有字幕，暂时无法按句定位'
-              : '总览：单击空白=整段跳 · 拖绿条=挪 · 拖空白=重画'}
-          </span>
+          <div className="clip-mode-switch" role="tablist" aria-label="切片模式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={clipMode === 'demo'}
+              className={`clip-mode-btn${clipMode === 'demo' ? ' on' : ''}`}
+              onClick={() => switchClipMode('demo')}
+            >
+              示范动图
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={clipMode === 'highlight'}
+              className={`clip-mode-btn${clipMode === 'highlight' ? ' on' : ''}`}
+              onClick={() => switchClipMode('highlight')}
+            >
+              完整讲解
+            </button>
+          </div>
           <span className="wave-head-actions">
             <button
               type="button"
@@ -3267,9 +3405,29 @@ export function StudioPage() {
           <div className="selbar-info num">
             {sel ? (
               <>
-                选区 {fmtPrecise(sel.start)} → {fmtPrecise(sel.end)}
-                <span className={`pill${selDurationSec(sel) > DEMO_MAX_SEC || selDurationSec(sel) < DEMO_MIN_SEC ? ' warn' : ''}`}>
+                {clipMode === 'highlight' ? '讲解' : '示范'} {fmtPrecise(sel.start)} → {fmtPrecise(sel.end)}
+                <span
+                  className={`pill${
+                    clipMode === 'highlight'
+                      ? selDurationSec(sel) > HIGHLIGHT_MAX_SEC || selDurationSec(sel) < HIGHLIGHT_MIN_SEC
+                        ? ' warn'
+                        : selDurationSec(sel) > HIGHLIGHT_WARN_SEC
+                          ? ' soft-warn'
+                          : ''
+                      : selDurationSec(sel) > DEMO_MAX_SEC || selDurationSec(sel) < DEMO_MIN_SEC
+                        ? ' warn'
+                        : ''
+                  }`}
+                  title={
+                    clipMode === 'highlight' && selDurationSec(sel) > HIGHLIGHT_WARN_SEC && selDurationSec(sel) <= HIGHLIGHT_MAX_SEC
+                      ? '超过 3 分钟偏长，可掐头去尾'
+                      : undefined
+                  }
+                >
                   {(sel.end - sel.start).toFixed(1)}s
+                  {clipMode === 'highlight' && selDurationSec(sel) > HIGHLIGHT_WARN_SEC && selDurationSec(sel) <= HIGHLIGHT_MAX_SEC
+                    ? ' · 偏长'
+                    : ''}
                 </span>
               </>
             ) : (
@@ -3311,14 +3469,20 @@ export function StudioPage() {
             >
               {selLooping ? '⏸ 暂停' : '▶ 试播'}
             </button>
-            <button
-              type="button"
-              className="btn sm sel-primary"
-              disabled={!sel || busy}
-              onClick={() => void onClipActiveRow()}
-            >
-              切出示范
-            </button>
+            {(() => {
+              const activeClip = activeRowId ? clippingRows[activeRowId] : undefined
+              const elapsedSec = activeClip ? Math.max(0, Math.floor((Date.now() - activeClip.startedAt) / 1000)) : 0
+              return (
+                <button
+                  type="button"
+                  className="btn sm sel-primary"
+                  disabled={!sel || Boolean(activeClip) || Boolean(batchClipProgress)}
+                  onClick={() => void (clipMode === 'highlight' ? onClipHighlightActiveRow() : onClipActiveRow())}
+                >
+                  {activeClip ? `切片中 ${elapsedSec}s…` : clipMode === 'highlight' ? '切出讲解视频' : '切出示范'}
+                </button>
+              )
+            })()}
             <div className="more-wrap">
               <button
                 type="button"
@@ -3535,7 +3699,19 @@ export function StudioPage() {
         ) : null}
         <div className="video-card">
           <div className="panel-head">
-            <span>视频预览</span>
+            <span className="video-head-title">
+              <span>视频预览</span>
+              {(() => {
+                const activeRow = rows.find((r) => r.ex.id === activeRowId)
+                if (!activeRow) return null
+                const activeName = (activeRow.ex.spoken_name || activeRow.ex.exercise_name || '未命名').trim()
+                return (
+                  <span className="active-row-pill" title={activeName}>
+                    <em className="num">#{activeRow.n}</em> {activeName}
+                  </span>
+                )
+              })()}
+            </span>
             <span className="panel-head-actions">
               <span className="num">
                 {duration ? `${fmtMmss(duration)} · ` : ''}
@@ -3565,6 +3741,15 @@ export function StudioPage() {
                 if (ignorePauseRef.current) return
                 // 用户点暂停 = 结束循环
                 if (selLoopRef.current) stopSelLoop()
+              }}
+              onSeeking={(e) => {
+                if (ignorePauseRef.current) return
+                const t = e.currentTarget.currentTime
+                setCurTime(t)
+                const range = playRangeRef.current
+                if (selLoopRef.current && (!range || t < range.start - 0.15 || t > range.end + 0.15)) {
+                  stopSelLoop()
+                }
               }}
               onTimeUpdate={(e) => {
                 const el = e.currentTarget
@@ -3768,6 +3953,8 @@ export function StudioPage() {
 
   function renderListRow(r: Row) {
     const action = rowActionMeta(r.ex)
+    const clipping = clippingRows[r.ex.id]
+    const clipSec = clipping ? Math.max(0, Math.floor((Date.now() - clipping.startedAt) / 1000)) : 0
     const on = r.ex.id === activeRowId
     const chatty = isChattySuspect(r.ex)
     const name = (r.ex.spoken_name || r.ex.exercise_name || '').trim() || (chatty ? '未命名提及' : '未命名')
@@ -3779,8 +3966,11 @@ export function StudioPage() {
             <span className="arow-name" title={name}>
               {name}
             </span>
-            <span className={`arow-state ${action.cls}`} title={action.title}>
-              {action.label}
+            <span
+              className={`arow-state ${clipping ? 'clipping' : action.cls}`}
+              title={clipping ? `正在切出 ${fmtPrecise(clipping.start)}–${fmtPrecise(clipping.end)}` : action.title}
+            >
+              {clipping ? `⏳ 切片中 ${clipSec}s` : action.label}
             </span>
           </span>
           <span className="arow-subline">

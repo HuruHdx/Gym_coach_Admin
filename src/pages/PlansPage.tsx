@@ -7,7 +7,9 @@ import {
   updateAdminPlan,
   type AdminPlanListItem,
   type AdminPlanListResult,
+  type AdminPlanQuery,
 } from '../lib/api'
+import { SCENE_TAGS } from '../lib/planScene'
 import './PlansPage.css'
 
 const PAGE_SIZE = 30
@@ -31,12 +33,17 @@ export function PlansPage() {
   const [newType, setNewType] = useState<'framework' | 'fixed'>('framework')
   const [newDays, setNewDays] = useState(3)
 
-  const query = useMemo(() => {
+  const query = useMemo((): AdminPlanQuery => {
     const page = Math.max(1, Number(params.get('page') || 1) || 1)
     const publishedRaw = params.get('published')
+    const splitRaw = params.get('split_kind')
+    const split_kind: AdminPlanQuery['split_kind'] =
+      splitRaw === 'single' || splitRaw === 'multi' ? splitRaw : undefined
     return {
       q: params.get('q') || undefined,
       type: params.get('type') || undefined,
+      scene_tag: params.get('scene_tag') || undefined,
+      split_kind,
       published:
         publishedRaw === 'true' ? true : publishedRaw === 'false' ? false : undefined,
       page,
@@ -188,6 +195,25 @@ export function PlansPage() {
           <option value="">全部状态</option>
           <option value="true">已发布</option>
           <option value="false">未发布</option>
+        </select>
+        <select
+          value={params.get('scene_tag') || ''}
+          onChange={(e) => setFilter('scene_tag', e.target.value)}
+        >
+          <option value="">全部分类</option>
+          {SCENE_TAGS.map((tag) => (
+            <option key={tag} value={tag}>
+              {tag}
+            </option>
+          ))}
+        </select>
+        <select
+          value={params.get('split_kind') || ''}
+          onChange={(e) => setFilter('split_kind', e.target.value)}
+        >
+          <option value="">全部形态</option>
+          <option value="single">单日专项</option>
+          <option value="multi">多日分化</option>
         </select>
       </div>
 

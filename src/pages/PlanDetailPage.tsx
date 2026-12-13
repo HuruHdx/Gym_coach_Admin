@@ -20,19 +20,8 @@ import {
   type ExerciseListItem,
 } from '../lib/api'
 import { MUSCLES, PLAN_GEAR_TAGS, PLAN_SLOT_ROLES } from '../lib/exerciseUi'
+import { SCENE_TAGS } from '../lib/planScene'
 import './PlanDetailPage.css'
-
-/** H5 计划库大分组：人群/场景，不是三分化/五分化 */
-const SCENE_TAGS = [
-  '热门计划',
-  '女性专项',
-  '新手入门',
-  '进阶强化',
-  '居家训练',
-  '增肌专项',
-  '减脂塑形',
-  '博主同款',
-] as const
 
 const TARGET_MUSCLES = ['胸', '背', '肩', '臀', '腿', '臂', '核心'] as const
 
@@ -93,6 +82,10 @@ function toggleTag(list: string[], tag: string) {
   return list.includes(tag) ? list.filter((x) => x !== tag) : [...list, tag]
 }
 
+function sameMeta(a: MetaForm, b: MetaForm) {
+  return JSON.stringify(a) === JSON.stringify(b)
+}
+
 function sortedExercises(list: AdminPlanExercise[]) {
   return [...list].sort((a, b) => a.order_index - b.order_index || a.id - b.id)
 }
@@ -145,11 +138,20 @@ export function PlanDetailPage() {
   const [pickerHits, setPickerHits] = useState<ExerciseListItem[]>([])
   const [pickerForExId, setPickerForExId] = useState<number | null>(null)
   const [mediaPreview, setMediaPreview] = useState<MediaPreview | null>(null)
+  const metaRef = useRef<MetaForm | null>(null)
+  const planRef = useRef<AdminPlanDetail | null>(null)
+  metaRef.current = meta
+  planRef.current = plan
 
-  async function reload(selectBlockId?: number | null) {
+  async function reload(selectBlockId?: number | null, opts?: { resetMeta?: boolean }) {
     const detail = await fetchAdminPlanDetail(id)
     setPlan(detail)
-    setMeta(toMeta(detail))
+    const currentMeta = metaRef.current
+    const currentPlan = planRef.current
+    const dirty = Boolean(currentMeta && currentPlan && !sameMeta(currentMeta, toMeta(currentPlan)))
+    if (opts?.resetMeta || !dirty) {
+      setMeta(toMeta(detail))
+    }
     setCoverUrlDraft(detail.cover_url || '')
     const nextId =
       selectBlockId ??
@@ -197,6 +199,25 @@ export function PlanDetailPage() {
     if (!plan) return []
     return [...plan.blocks].sort((a, b) => a.order_index - b.order_index || a.id - b.id)
   }, [plan])
+
+  const blockMusclesUnion = useMemo(() => {
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const block of orderedBlocks) {
+      for (const raw of block.muscles || []) {
+        const name = String(raw || '').trim()
+        if (!name || seen.has(name)) continue
+        seen.add(name)
+        out.push(name)
+      }
+    }
+    return out
+  }, [orderedBlocks])
+
+  const metaDirty = useMemo(() => {
+    if (!plan || !meta) return false
+    return !sameMeta(meta, toMeta(plan))
+  }, [plan, meta])
 
   const isFixed = plan?.template_type === 'fixed'
   const mergeCandidates = useMemo(() => {
@@ -253,7 +274,7 @@ export function PlanDetailPage() {
         is_published: meta.is_published,
         sort_order: meta.sort_order,
       })
-      await reload(activeBlockId)
+      await reload(activeBlockId, { resetMeta: true })
       setNotice('主信息已保存')
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '保存失败')
@@ -559,6 +580,8 @@ export function PlanDetailPage() {
   }
   if (!plan || !meta) return null
 
+  const unsyncedMuscles = blockMusclesUnion.filter((m) => !meta.muscle_tags.includes(m))
+  const blockCount = plan.blocks.length
   const cover = mediaSrc(plan.cover_url)
   const warmupRows = activeBlock ? splitByWarmup(activeBlock.exercises).warmups : []
   const mainRows = activeBlock ? splitByWarmup(activeBlock.exercises).mains : []
@@ -880,6 +903,24 @@ export function PlanDetailPage() {
         </div>
       </div>
 
+      {metaDirty ? (
+        <div className="meta-dirty-bar" role="status">
+          <span>主信息有未保存修改</span>
+          <span className="grow" />
+          <button type="button" className="primary" disabled={saving} onClick={() => void saveMeta()}>
+            保存主信息
+          </button>
+          <button
+            type="button"
+            className="ghost"
+            disabled={saving}
+            onClick={() => setMeta(toMeta(plan))}
+          >
+            放弃
+          </button>
+        </div>
+      ) : null}
+
       {error ? <div className="state error">{error}</div> : null}
       {notice ? <div className="state ok">{notice}</div> : null}
 
@@ -926,6 +967,7 @@ export function PlanDetailPage() {
               onChange={(e) => setMeta({ ...meta, badge_label: e.target.value })}
               placeholder="可选，卡面小标"
             />
+            <span className="field-hint">H5 卡面左上角展示；填「工坊/框架」会自动隐藏</span>
           </label>
           <label>
             分类
@@ -953,19 +995,49 @@ export function PlanDetailPage() {
             />
             已发布
           </label>
-          <label>
-            每周天数
-            <input
-              className="num"
-              type="number"
-              min={1}
-              max={7}
-              value={meta.days_per_week}
-              onChange={(e) => setMeta({ ...meta, days_per_week: Number(e.target.value) || 3 })}
-            />
-          </label>
+          <div className="meta-field">
+            <label>
+              每周天数
+              <input
+                className="num"
+                type="number"
+                min={1}
+                max={7}
+                value={meta.days_per_week}
+                onChange={(e) => setMeta({ ...meta, days_per_week: Number(e.target.value) || 3 })}
+              />
+            </label>
+            <div className="field-hint">
+              当前共 <span className="num">{blockCount}</span> 个板块
+              {blockCount >= 1 && meta.days_per_week !== blockCount ? (
+                <button
+                  type="button"
+                  className="text-btn"
+                  onClick={() => setMeta({ ...meta, days_per_week: blockCount })}
+                >
+                  对齐为 {blockCount}
+                </button>
+              ) : null}
+            </div>
+          </div>
           <div className="span-all">
-            <div className="field-label">部位标签</div>
+            <div className="field-label-row">
+              <div className="field-label">部位标签</div>
+              {unsyncedMuscles.length > 0 ? (
+                <button
+                  type="button"
+                  className="text-btn"
+                  onClick={() =>
+                    setMeta({
+                      ...meta,
+                      muscle_tags: [...meta.muscle_tags, ...unsyncedMuscles],
+                    })
+                  }
+                >
+                  从板块同步（+{unsyncedMuscles.join('、')}）
+                </button>
+              ) : null}
+            </div>
             <div className="chip-row">
               {MUSCLES.map((m) => (
                 <button

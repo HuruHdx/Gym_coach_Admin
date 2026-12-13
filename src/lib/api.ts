@@ -557,6 +557,8 @@ export type AdminPlanQuery = {
   q?: string
   type?: string
   published?: boolean
+  scene_tag?: string
+  split_kind?: 'single' | 'multi'
   page?: number
   page_size?: number
 }
@@ -1542,6 +1544,109 @@ export type EvalRunSummary = {
   ran_at: string | null
 }
 
+export type EvalMetricStat = {
+  passed: number
+  total: number
+  rate: number | null
+}
+
+export type EvalRunMetricsSummary = {
+  metrics?: Record<string, EvalMetricStat>
+  domains?: Record<
+    string,
+    {
+      passed: number
+      total: number
+      rate: number | null
+      metrics?: Record<string, EvalMetricStat>
+    }
+  >
+  top_fail_labels?: Array<{ label: string; count: number }>
+  latency?: { p50_ms: number | null; p95_ms: number | null; avg_ms: number | null }
+  token_usage?: { prompt: number; completion: number; total: number }
+}
+
+export type EvalRunRecord = {
+  id: number
+  suite: string
+  tier_filter?: string | null
+  domain_filter?: string | null
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'canceled' | string
+  repeat_count: number
+  prompt_hash: string
+  judge_model: string
+  target_model: string
+  total_cases: number
+  done_cases: number
+  passed_cases: number
+  pass_rate: number
+  pass_at_k?: number | null
+  pass_power_k?: number | null
+  gate_verdict: 'pending' | 'pass' | 'warn' | 'fail' | string
+  gate_reasons: string[]
+  metrics_summary: EvalRunMetricsSummary
+  output_file?: string | null
+  error?: string | null
+  created_at?: string | null
+  finished_at?: string | null
+}
+
+export type EvalRunItemRecord = {
+  id: number
+  run_id: number
+  case_code: string
+  case_title: string
+  suite: string
+  domain: string
+  tier?: string | null
+  p0: boolean
+  content_hash: string
+  k_index: number
+  passed: boolean
+  score?: number | null
+  latency_ms?: number | null
+  token_usage: { prompt?: number; completion?: number; total?: number }
+  question: string
+  answer: string
+  route?: string | null
+  branch?: string | null
+  fail_reasons: string[]
+  assertions_detail: Array<{
+    metric: string
+    type: string
+    value: string
+    pass: boolean
+    score?: number | null
+    reason?: string
+  }>
+  judge_raw?: { metric?: string; pass?: boolean; score?: number | null; reason?: string; prompt?: string } | null
+  rejudge_result?: { model: string; pass: boolean; score: number; reason: string; judged_at: string } | null
+  raw_metadata: {
+    turns?: Array<{
+      turn?: number
+      user?: string
+      answer?: string
+      route?: string
+      card_title?: string
+    }>
+    card?: Record<string, unknown> | null
+    adopted?: Record<string, unknown> | null
+    profile?: Record<string, unknown> | null
+  }
+}
+
+export type EvalRunCompareResult = {
+  base: EvalRunRecord
+  target: EvalRunRecord
+  prompt_changed: boolean
+  pass_rate_delta: number
+  metric_deltas: Record<string, { base: number | null; target: number | null; delta: number | null }>
+  domain_deltas: Record<string, { base: number | null; target: number | null; delta: number | null }>
+  regressions: Array<{ case_code: string; case_title: string; domain: string; p0: boolean; fail_reasons: string[] }>
+  fixes: Array<{ case_code: string; case_title: string; domain: string; p0: boolean }>
+  content_changed: Array<{ case_code: string; case_title: string; base_hash: string; target_hash: string }>
+}
+
 export type EvalOverview = {
   counts: {
     pending_feedbacks: number
@@ -1565,6 +1670,9 @@ export type EvalOverview = {
     single?: EvalRunSummary
     thread?: EvalRunSummary
   }
+  recent_eval_runs?: EvalRunRecord[]
+  latest_eval_run?: EvalRunRecord | null
+  prompt_hash?: string
 }
 
 export type SuiteRunResult = {
@@ -1598,6 +1706,45 @@ export function runEvalSuiteCase(payload: { suite: string; code: string; file?: 
     method: 'POST',
     body: JSON.stringify(payload),
   })
+}
+
+export function fetchEvalRuns(limit = 30) {
+  return request<{ items: EvalRunRecord[]; total: number }>(`/api/admin/ai-ops/eval-runs?limit=${limit}`)
+}
+
+export function startEvalRun(payload: {
+  suite: string
+  tier_filter?: string | null
+  domain_filter?: string | null
+  repeat_count?: number
+}) {
+  return request<EvalRunRecord>('/api/admin/ai-ops/eval-runs', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function fetchEvalRunDetail(runId: number, params?: { domain?: string; passed?: boolean }) {
+  const qs = new URLSearchParams()
+  if (params?.domain) qs.set('domain', params.domain)
+  if (params?.passed !== undefined) qs.set('passed', String(params.passed))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+  return request<{ run: EvalRunRecord; items: EvalRunItemRecord[] }>(`/api/admin/ai-ops/eval-runs/${runId}${suffix}`)
+}
+
+export function compareEvalRuns(baseId: number, targetId: number) {
+  return request<EvalRunCompareResult>(`/api/admin/ai-ops/eval-runs/compare?base_id=${baseId}&target_id=${targetId}`)
+}
+
+export function rejudgeEvalRunItem(itemId: number, model = 'qwen4-max') {
+  return request<EvalRunItemRecord>(`/api/admin/ai-ops/eval-runs/items/${itemId}/rejudge`, {
+    method: 'POST',
+    body: JSON.stringify({ model }),
+  })
+}
+
+export function evalRunStreamUrl(runId: number) {
+  return `${API_BASE}/api/admin/ai-ops/eval-runs/${runId}/stream`
 }
 
 export { API_BASE }
