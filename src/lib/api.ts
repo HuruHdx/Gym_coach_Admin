@@ -1724,6 +1724,12 @@ export function startEvalRun(payload: {
   })
 }
 
+export function cancelEvalRun(runId: number) {
+  return request<EvalRunRecord>(`/api/admin/ai-ops/eval-runs/${runId}/cancel`, {
+    method: 'POST',
+  })
+}
+
 export function fetchEvalRunDetail(runId: number, params?: { domain?: string; passed?: boolean }) {
   const qs = new URLSearchParams()
   if (params?.domain) qs.set('domain', params.domain)

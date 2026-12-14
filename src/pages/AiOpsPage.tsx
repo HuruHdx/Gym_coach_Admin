@@ -5,13 +5,14 @@ import {
   bindAiOpsMissAlias,
   createEvalCandidate,
   diagnoseAiOpsMiss,
+  cancelEvalRun,
   discardAiOpsFeedback,
-  evalRunStreamUrl,
   fetchAiOpsFeedbacks,
   fetchAiOpsMisses,
   fetchAiOpsPlanGaps,
   fetchEvalCandidates,
   fetchEvalOverview,
+  fetchEvalRunDetail,
   fetchEvalRuns,
   fetchExercises,
   forceFixedEvalCandidate,
@@ -34,6 +35,7 @@ import {
   type ExerciseListItem,
   type SuiteRunResult,
 } from '../lib/api'
+import { evalRunSuiteLabel } from '../lib/evalLabels'
 import './AiOpsPage.css'
 
 type MainTab = 'scoreboard' | 'eval' | 'suites' | 'gaps'
@@ -61,14 +63,23 @@ const METRIC_LABELS: Record<string, string> = {
   contract: '协议底盘',
 }
 
-const SUITE_RUN_OPTIONS = [
-  { value: 'smoke', label: '黄金冒烟 (Gold)' },
-  { value: 'v2_single', label: 'v2 全量单轮 (49 题)' },
-  { value: 'core_single', label: 'L1 核心单轮' },
-  { value: 'core_long', label: 'L1 多轮与采纳' },
-  { value: 'fat_loss', label: '减脂专项回归' },
-  { value: 'multi_intent', label: '多意图回归' },
-]
+const PRIMARY_RUN_CHOICES = [
+  {
+    value: 'full_release',
+    title: '上线前全量评测（全部 79 题）',
+    hint: '一次跑完单轮 62 题 + 多轮对话 17 题，合并出一张成绩单（约 2～4 分钟）',
+  },
+  {
+    value: 'v2_single',
+    title: '日常快速检查（单轮 62 题）',
+    hint: '仅测单轮问答/排课/安全，改完提示词快速验收（约 1～2 分钟）',
+  },
+] as const
+
+const ADVANCED_RUN_CHOICES = [
+  { value: 'core_long', title: '仅多轮对话（17 题）' },
+  { value: 'smoke', title: '精简抽查（47 题）' },
+] as const
 
 const SUITE_LABEL: Record<string, string> = {
   l1_single: 'L1 单轮',
@@ -204,9 +215,9 @@ export function AiOpsPage() {
   const [evalRuns, setEvalRuns] = useState<EvalRunRecord[]>([])
   const [activeRun, setActiveRun] = useState<EvalRunRecord | null>(null)
   const [runModalOpen, setRunModalOpen] = useState(false)
-  const [runSuite, setRunSuite] = useState('smoke')
-  const [runTier, setRunTier] = useState('gold')
+  const [runSuite, setRunSuite] = useState('full_release')
   const [runRepeat, setRunRepeat] = useState(1)
+  const [runAdvancedOpen, setRunAdvancedOpen] = useState(false)
 
   const [overview, setOverview] = useState<EvalOverview | null>(null)
   const [feedbacks, setFeedbacks] = useState<AiOpsFeedbackItem[]>([])
@@ -238,6 +249,7 @@ export function AiOpsPage() {
 
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [cancelingId, setCancelingId] = useState<number | null>(null)
   const [error, setError] = useState('')
 
   const loadOverview = useCallback(async () => {
@@ -321,24 +333,46 @@ export function AiOpsPage() {
 
   useEffect(() => {
     if (!activeRun || (activeRun.status !== 'queued' && activeRun.status !== 'running')) return
-    const es = new EventSource(evalRunStreamUrl(activeRun.id), { withCredentials: true })
-    es.onmessage = (ev) => {
+    const runId = activeRun.id
+    let stopped = false
+    const tick = async () => {
       try {
-        const next = JSON.parse(ev.data) as EvalRunRecord
-        setActiveRun(next)
-        setEvalRuns((prev) => prev.map((r) => (r.id === next.id ? next : r)))
+        const res = await fetchEvalRunDetail(runId)
+        if (stopped) return
+        const next = res.run
+        setActiveRun((prev) => {
+          if (!prev || prev.id !== next.id) return prev
+          const prevDone = prev.status === 'completed' || prev.status === 'failed' || prev.status === 'canceled'
+          const incomingLive = next.status === 'queued' || next.status === 'running'
+          if (prevDone && incomingLive) return prev
+          return next
+        })
+        setEvalRuns((prev) =>
+          prev.map((r) => {
+            if (r.id !== next.id) return r
+            const localDone = r.status === 'completed' || r.status === 'failed' || r.status === 'canceled'
+            const incomingLive = next.status === 'queued' || next.status === 'running'
+            if (localDone && incomingLive) return r
+            return next
+          }),
+        )
         if (next.status === 'completed' || next.status === 'failed' || next.status === 'canceled') {
-          es.close()
+          stopped = true
+          window.clearInterval(timer)
           void loadOverview()
         }
       } catch {
-        // ignore parse glitch
+        // 鉴权或瞬时失败留到下一拍再拉，避免进度条停在 0%
       }
     }
-    es.onerror = () => {
-      es.close()
+    const timer = window.setInterval(() => {
+      void tick()
+    }, 1500)
+    void tick()
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
     }
-    return () => es.close()
   }, [activeRun?.id, activeRun?.status, loadOverview])
 
   useEffect(() => {
@@ -538,13 +572,28 @@ export function AiOpsPage() {
     }
   }
 
+  async function onCancelEval(runId: number) {
+    setCancelingId(runId)
+    setError('')
+    try {
+      const updated = await cancelEvalRun(runId)
+      setActiveRun(updated.status === 'queued' || updated.status === 'running' ? updated : null)
+      setEvalRuns((prev) => prev.map((r) => (r.id === updated.id ? updated : r)))
+      await loadOverview()
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : '取消评测失败')
+    } finally {
+      setCancelingId(null)
+    }
+  }
+
   async function onStartBatchEval() {
     setBusy(true)
     setError('')
     try {
       const created = await startEvalRun({
         suite: runSuite,
-        tier_filter: runTier === 'all' ? null : runTier,
+        tier_filter: null,
         repeat_count: runRepeat,
       })
       setActiveRun(created)
@@ -713,6 +762,9 @@ export function AiOpsPage() {
           activeRun={activeRun}
           promptHash={overview?.prompt_hash || ''}
           onOpenRunModal={() => setRunModalOpen(true)}
+          onStartBlocked={() => setError('当前已有评测正在运行，请等待完成或先取消')}
+          onCancelRun={(id) => void onCancelEval(id)}
+          cancelingId={cancelingId}
           onNavigateRun={(id) => navigate(`/eval/runs/${id}`)}
           onNavigateCompare={(baseId, targetId) => navigate(`/eval/compare?base_id=${baseId}&target_id=${targetId}`)}
         />
@@ -1041,47 +1093,88 @@ export function AiOpsPage() {
       ) : null}
 
       {runModalOpen ? (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 90 }}>
-          <div className="section-card" style={{ width: 420, maxWidth: '92vw', padding: 20 }}>
+        <div className="modal-backdrop eval-run-modal" role="dialog" aria-modal="true" aria-labelledby="eval-run-title">
+          <div className="section-card eval-run-dialog">
             <div className="section-head">
-              <h2 className="section-title">发起批量评测</h2>
+              <h2 className="section-title" id="eval-run-title">发起批量评测</h2>
               <button type="button" className="ghost" onClick={() => setRunModalOpen(false)}>
                 关闭
               </button>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span className="muted">评测套件</span>
-                <select
-                  value={runSuite}
-                  onChange={(e) => {
-                    const v = e.target.value
-                    setRunSuite(v)
-                    setRunTier(v === 'smoke' ? 'gold' : 'all')
-                  }}
-                >
-                  {SUITE_RUN_OPTIONS.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span className="muted">题目分层 (tier)</span>
-                <select value={runTier} onChange={(e) => setRunTier(e.target.value)}>
-                  <option value="gold">仅 Gold 黄金题</option>
-                  <option value="all">全部题库</option>
-                </select>
-              </label>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span className="muted">每题采样次数 (k)</span>
-                <select value={runRepeat} onChange={(e) => setRunRepeat(Number(e.target.value))}>
-                  <option value={1}>×1 次（快速回归）</option>
-                  <option value={3}>×3 次（计算 pass^3 稳定性）</option>
-                </select>
-              </label>
-              <div className="actions" style={{ justifyContent: 'flex-end', marginTop: 6 }}>
+            <div className="eval-run-body">
+              <div className="eval-run-choices" role="radiogroup" aria-label="评测范围">
+                {PRIMARY_RUN_CHOICES.map((choice) => {
+                  const on = runSuite === choice.value
+                  return (
+                    <button
+                      key={choice.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      className={on ? 'eval-run-choice on' : 'eval-run-choice'}
+                      onClick={() => setRunSuite(choice.value)}
+                    >
+                      <strong>
+                        {choice.title}
+                        {choice.value === 'full_release' ? <em>推荐</em> : null}
+                      </strong>
+                      <span>{choice.hint}</span>
+                    </button>
+                  )
+                })}
+              </div>
+              <button
+                type="button"
+                className="eval-run-advanced-toggle"
+                aria-expanded={runAdvancedOpen}
+                onClick={() => setRunAdvancedOpen((open) => !open)}
+              >
+                {runAdvancedOpen ? '高级选项 ▾' : '高级选项 ▸'}
+              </button>
+              {runAdvancedOpen ? (
+                <div className="eval-run-advanced">
+                  <div className="eval-run-advanced-label">范围切换</div>
+                  <div className="eval-run-choices compact" role="radiogroup" aria-label="其他范围">
+                    {ADVANCED_RUN_CHOICES.map((choice) => {
+                      const on = runSuite === choice.value
+                      return (
+                        <button
+                          key={choice.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={on}
+                          className={on ? 'eval-run-choice on' : 'eval-run-choice'}
+                          onClick={() => setRunSuite(choice.value)}
+                        >
+                          <strong>{choice.title}</strong>
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <div className="eval-run-advanced-label">稳定性检测</div>
+                  <div className="eval-run-choices compact" role="radiogroup" aria-label="每题重复次数">
+                    {[
+                      { value: 1, title: '每题跑 1 次（常规）' },
+                      { value: 3, title: '每题连跑 3 次（测回复稳定性）' },
+                    ].map((choice) => {
+                      const on = runRepeat === choice.value
+                      return (
+                        <button
+                          key={choice.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={on}
+                          className={on ? 'eval-run-choice on' : 'eval-run-choice'}
+                          onClick={() => setRunRepeat(choice.value)}
+                        >
+                          <strong>{choice.title}</strong>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              ) : null}
+              <div className="actions eval-run-actions">
                 <button type="button" className="ghost" onClick={() => setRunModalOpen(false)}>
                   取消
                 </button>
@@ -1798,7 +1891,10 @@ function ScoreboardPane(props: {
   runs: EvalRunRecord[]
   activeRun: EvalRunRecord | null
   promptHash: string
+  cancelingId: number | null
   onOpenRunModal: () => void
+  onStartBlocked: () => void
+  onCancelRun: (id: number) => void
   onNavigateRun: (id: number) => void
   onNavigateCompare: (baseId: number, targetId: number) => void
 }) {
@@ -1815,20 +1911,59 @@ function ScoreboardPane(props: {
   const verdictBadge = (verdict: string) =>
     verdict === 'pass' ? 'ok' : verdict === 'warn' ? 'wait' : verdict === 'fail' ? 'danger' : ''
 
+  const running =
+    props.activeRun != null &&
+    (props.activeRun.status === 'queued' || props.activeRun.status === 'running')
+  const headline = props.runs[0] || null
+  const progressTotal = Math.max(props.activeRun?.total_cases || 0, props.activeRun?.done_cases || 0)
+  const progressDone = props.activeRun?.done_cases || 0
+  const progressPct = progressTotal > 0 ? Math.min(100, Math.round((progressDone / progressTotal) * 100)) : 0
+
   return (
     <div style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14, paddingRight: 4, minHeight: 0 }}>
-      {props.activeRun && (props.activeRun.status === 'queued' || props.activeRun.status === 'running') ? (
+      {running && props.activeRun ? (
         <div className="section-card" style={{ borderColor: 'var(--accent)' }}>
           <div className="section-head">
             <strong>
-              正在执行评测 #{props.activeRun.id}（{props.activeRun.suite}
+              正在执行评测 #{props.activeRun.id}（{evalRunSuiteLabel(props.activeRun.suite)}
               {props.activeRun.repeat_count > 1 ? ` · ×${props.activeRun.repeat_count}` : ''}）
             </strong>
-            <span className="badge wait num">
-              已完成 {props.activeRun.done_cases} 题 · 通过 {props.activeRun.passed_cases} 题
-            </span>
+            <div className="actions">
+              <span className="badge wait num">
+                已完成 {progressDone} / {props.activeRun.total_cases > 0 ? props.activeRun.total_cases : '—'} 题
+              </span>
+              <button
+                type="button"
+                className="ghost"
+                disabled={props.cancelingId === props.activeRun.id}
+                onClick={() => props.onCancelRun(props.activeRun!.id)}
+              >
+                {props.cancelingId === props.activeRun.id ? '取消中…' : '取消评测'}
+              </button>
+            </div>
           </div>
-          <div className="muted">通过 SSE 实时追踪进度，完成后将自动刷新 9 维成绩单与门禁判定。</div>
+          <div className="eval-progress" role="progressbar" aria-valuemin={0} aria-valuemax={progressTotal || 0} aria-valuenow={progressDone}>
+            <span style={{ width: `${progressPct}%` }} />
+          </div>
+          <div className="muted num" style={{ marginTop: 8 }}>
+            已完成 {progressDone} / {props.activeRun.total_cases > 0 ? props.activeRun.total_cases : '—'} 题 · 通过{' '}
+            {props.activeRun.passed_cases} 题
+            {progressTotal > 0 ? ` · ${progressPct}%` : ''}
+          </div>
+        </div>
+      ) : null}
+
+      {headline?.status === 'failed' ? (
+        <div className="complaint-box" role="alert">
+          <strong>评测 #{headline.id} 失败，没有成绩</strong>
+          <span>{headline.error || '未记录失败原因'}</span>
+        </div>
+      ) : null}
+
+      {headline?.status === 'canceled' ? (
+        <div className="section-card">
+          <strong>评测 #{headline.id} 已取消</strong>
+          <div className="muted">{headline.error || '已停止，未出分。'}</div>
         </div>
       ) : null}
 
@@ -1853,8 +1988,18 @@ function ScoreboardPane(props: {
                 对比上次 (#{prev.id}→#{latest.id})
               </button>
             ) : null}
-            <button type="button" className="primary" onClick={props.onOpenRunModal}>
-              发起评测
+            <button
+              type="button"
+              className="primary"
+              onClick={() => {
+                if (running) {
+                  props.onStartBlocked()
+                  return
+                }
+                props.onOpenRunModal()
+              }}
+            >
+              {running ? '评测运行中…' : '发起评测'}
             </button>
           </div>
         </div>
@@ -1910,7 +2055,7 @@ function ScoreboardPane(props: {
             </div>
           </>
         ) : (
-          <div className="empty">暂无批量评测记录，点击右上角「发起评测」跑第一版黄金基准。</div>
+          <div className="empty">还没有评测记录。点右上角「发起评测」，先跑一遍上线前全量检查。</div>
         )}
       </div>
 
@@ -1973,7 +2118,7 @@ function ScoreboardPane(props: {
             <div key={r.id} className="row" style={{ cursor: 'default' }}>
               <div>
                 <div className="row-title num">
-                  #{r.id} · {r.suite} {r.tier_filter ? `(${r.tier_filter})` : ''} · hash {r.prompt_hash || '—'}
+                  #{r.id} · {evalRunSuiteLabel(r.suite)} {r.tier_filter ? `(${r.tier_filter})` : ''} · hash {r.prompt_hash || '—'}
                 </div>
                 <div className="row-meta num">
                   {r.passed_cases}/{r.total_cases} ({(r.pass_rate * 100).toFixed(1)}%)
@@ -1983,6 +2128,16 @@ function ScoreboardPane(props: {
               </div>
               <div className="actions">
                 <span className={`badge ${verdictBadge(r.gate_verdict)}`}>{r.gate_verdict}</span>
+                {r.status === 'queued' || r.status === 'running' ? (
+                  <button
+                    type="button"
+                    className="ghost"
+                    disabled={props.cancelingId === r.id}
+                    onClick={() => props.onCancelRun(r.id)}
+                  >
+                    {props.cancelingId === r.id ? '取消中…' : '取消评测'}
+                  </button>
+                ) : null}
                 <button type="button" className="ghost" onClick={() => props.onNavigateRun(r.id)}>
                   查看详情
                 </button>

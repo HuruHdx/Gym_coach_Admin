@@ -6,6 +6,7 @@ import {
   type EvalRunItemRecord,
   type EvalRunRecord,
 } from '../lib/api'
+import { evalRunSuiteLabel } from '../lib/evalLabels'
 import './AiOpsPage.css'
 
 const VERDICT_LABEL: Record<string, string> = {
@@ -107,7 +108,7 @@ export function EvalRunDetailPage() {
             </Link>
           </div>
           <h1>
-            运行 #{runId} {run ? `· ${run.suite}` : ''}
+            运行 #{runId} {run ? `· ${evalRunSuiteLabel(run.suite)}` : ''}
           </h1>
           <div className="sub num">
             {run ? (
@@ -137,6 +138,20 @@ export function EvalRunDetailPage() {
       </div>
 
       {error ? <div className="state error">{error}</div> : null}
+
+      {run?.status === 'failed' ? (
+        <div className="complaint-box" role="alert" style={{ marginBottom: 12 }}>
+          <strong>这次评测失败了，没有完整成绩单。</strong>
+          <span>{run.error || '未记录失败原因'}</span>
+        </div>
+      ) : null}
+
+      {run?.status === 'canceled' ? (
+        <div className="section-card" style={{ marginBottom: 12 }}>
+          <strong>这次评测已取消。</strong>
+          <div className="muted">{run.error || '已停止，未出分。'}</div>
+        </div>
+      ) : null}
 
       {run?.gate_reasons?.length ? (
         <div className="complaint-box" style={{ marginBottom: 12 }}>

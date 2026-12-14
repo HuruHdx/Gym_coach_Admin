@@ -592,6 +592,21 @@
   text-decoration: none;
 }
 
+.eval-center .eval-progress {
+  height: 8px;
+  border-radius: 99px;
+  background: var(--surface-2);
+  overflow: hidden;
+  margin-top: 10px;
+}
+
+.eval-center .eval-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: inherit;
+}
+
 .eval-center .complaint-box {
   border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--line));
   background: var(--danger-bg);
@@ -873,4 +888,156 @@
   font-size: var(--fs-meta);
   padding: 24px 0;
   text-align: center;
+}
+
+/* 原生下拉在 Windows 深色模式下会白底浅字；跟主题声明 color-scheme，并写死控件底色 */
+.eval-center select {
+  background: var(--surface);
+  color: var(--text-1);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+}
+
+[data-theme='forge'] .eval-center select,
+[data-theme='volt'] .eval-center select,
+[data-theme='forge'] .eval-center option,
+[data-theme='volt'] .eval-center option {
+  color-scheme: dark;
+  background-color: var(--surface);
+  color: var(--text-1);
+}
+
+[data-theme='atlas'] .eval-center select,
+[data-theme='atlas'] .eval-center option {
+  color-scheme: light;
+  background-color: var(--surface);
+  color: var(--text-1);
+}
+
+.eval-center .eval-run-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--mask);
+}
+
+[data-theme='forge'] .eval-center .eval-run-modal,
+[data-theme='volt'] .eval-center .eval-run-modal {
+  color-scheme: dark;
+}
+
+.eval-center .eval-run-dialog {
+  width: 520px;
+  max-width: 92vw;
+  max-height: min(86dvh, 720px);
+  overflow: auto;
+  padding: 20px;
+  background: var(--surface);
+  color: var(--text-1);
+}
+
+.eval-center .eval-run-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.eval-center .eval-run-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.eval-center .eval-run-choice {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  margin: 0;
+  padding: 12px 14px;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--text-1);
+}
+
+.eval-center .eval-run-choice strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-1);
+  font-size: 14px;
+  font-weight: var(--fw-strong);
+}
+
+.eval-center .eval-run-choice strong em {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: var(--fw-strong);
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.eval-center .eval-run-choice span {
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.eval-center .eval-run-choice.on {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  background: var(--accent-soft);
+}
+
+.eval-center .eval-run-advanced-toggle {
+  appearance: none;
+  align-self: flex-start;
+  border: 0;
+  background: transparent;
+  color: var(--text-1);
+  font: inherit;
+  font-size: 13px;
+  font-weight: var(--fw-strong);
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.eval-center .eval-run-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.eval-center .eval-run-advanced-label {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.eval-center .eval-run-choices.compact .eval-run-choice {
+  padding: 8px 12px;
+}
+
+.eval-center .eval-run-actions {
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .eval-center .eval-run-choice:hover {
+    border-color: var(--accent);
+  }
 }

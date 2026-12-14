@@ -6,6 +6,7 @@ import {
   type EvalRunCompareResult,
   type EvalRunRecord,
 } from '../lib/api'
+import { evalRunSuiteLabel } from '../lib/evalLabels'
 import './AiOpsPage.css'
 
 export function EvalComparePage() {
@@ -68,7 +69,7 @@ export function EvalComparePage() {
           >
             {runs.map((r) => (
               <option key={r.id} value={r.id}>
-                基线 #{r.id} · {r.suite} · {(r.pass_rate * 100).toFixed(1)}%
+                基线 #{r.id} · {evalRunSuiteLabel(r.suite)} · {(r.pass_rate * 100).toFixed(1)}%
               </option>
             ))}
           </select>
@@ -83,7 +84,7 @@ export function EvalComparePage() {
           >
             {runs.map((r) => (
               <option key={r.id} value={r.id}>
-                当前 #{r.id} · {r.suite} · {(r.pass_rate * 100).toFixed(1)}%
+                当前 #{r.id} · {evalRunSuiteLabel(r.suite)} · {(r.pass_rate * 100).toFixed(1)}%
               </option>
             ))}
           </select>
