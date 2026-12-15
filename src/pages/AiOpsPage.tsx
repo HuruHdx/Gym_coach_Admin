@@ -66,19 +66,19 @@ const METRIC_LABELS: Record<string, string> = {
 const PRIMARY_RUN_CHOICES = [
   {
     value: 'full_release',
-    title: '上线前全量评测（全部 79 题）',
-    hint: '一次跑完单轮 62 题 + 多轮对话 17 题，合并出一张成绩单（约 2～4 分钟）',
+    title: '上线前全量评测（全部 74 题）',
+    hint: '一次跑完单轮 58 题 + 多轮对话 16 题，合并出一张成绩单（约 2～4 分钟）',
   },
   {
     value: 'v2_single',
-    title: '日常快速检查（单轮 62 题）',
+    title: '日常快速检查（单轮 58 题）',
     hint: '仅测单轮问答/排课/安全，改完提示词快速验收（约 1～2 分钟）',
   },
 ] as const
 
 const ADVANCED_RUN_CHOICES = [
-  { value: 'core_long', title: '仅多轮对话（17 题）' },
-  { value: 'smoke', title: '精简抽查（47 题）' },
+  { value: 'core_long', title: '仅多轮对话（16 题）' },
+  { value: 'smoke', title: '精简抽查（46 题）' },
 ] as const
 
 const SUITE_LABEL: Record<string, string> = {
