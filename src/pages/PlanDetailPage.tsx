@@ -20,7 +20,7 @@ import {
   type ExerciseListItem,
 } from '../lib/api'
 import { MUSCLES, PLAN_GEAR_TAGS, PLAN_SLOT_ROLES } from '../lib/exerciseUi'
-import { SCENE_TAGS } from '../lib/planScene'
+import { PLAN_AUDIENCE_OPTIONS, PLAN_GOAL_TAGS, SCENE_TAGS } from '../lib/planScene'
 import './PlanDetailPage.css'
 
 const TARGET_MUSCLES = ['胸', '背', '肩', '臀', '腿', '臂', '核心'] as const
@@ -32,6 +32,8 @@ type MetaForm = {
   badge_label: string
   template_type: string
   scene_tag: string
+  goal_tags: string[]
+  audience: string
   level: string
   days_per_week: number
   minutes_min: string
@@ -56,6 +58,8 @@ function toMeta(plan: AdminPlanDetail): MetaForm {
     badge_label: plan.badge_label || '',
     template_type: plan.template_type || 'framework',
     scene_tag: plan.scene_tag || '',
+    goal_tags: [...(plan.goal_tags || [])],
+    audience: plan.audience || '通用',
     level: plan.level || '',
     days_per_week: plan.days_per_week || 3,
     minutes_min: plan.minutes_min != null ? String(plan.minutes_min) : '',
@@ -269,6 +273,8 @@ export function PlanDetailPage() {
         muscle_tags: meta.muscle_tags,
         split_summary: meta.split_summary.trim() || null,
         gear_tags: meta.gear_tags,
+        goal_tags: meta.goal_tags,
+        audience: meta.audience || '通用',
         description: meta.description.trim() || null,
         scene_tag: meta.scene_tag.trim() || null,
         is_published: meta.is_published,
@@ -970,22 +976,19 @@ export function PlanDetailPage() {
             <span className="field-hint">H5 卡面左上角展示；填「工坊/框架」会自动隐藏</span>
           </label>
           <label>
-            分类
-            <select
+            H5 展示栏目
+            <input
+              list="plan-scene-tag-options"
               value={meta.scene_tag}
               onChange={(e) => setMeta({ ...meta, scene_tag: e.target.value })}
-            >
-              <option value="">未设</option>
+              placeholder="选预设或输入新栏目名"
+            />
+            <datalist id="plan-scene-tag-options">
               {SCENE_TAGS.map((tag) => (
-                <option key={tag} value={tag}>
-                  {tag}
-                </option>
+                <option key={tag} value={tag} />
               ))}
-              {meta.scene_tag &&
-              !(SCENE_TAGS as readonly string[]).includes(meta.scene_tag) ? (
-                <option value={meta.scene_tag}>{meta.scene_tag}（旧值）</option>
-              ) : null}
-            </select>
+            </datalist>
+            <span className="field-hint">仅用于前端展示分组，不影响 AI 识别；可自由输入新栏目</span>
           </label>
           <label className="check">
             <input
@@ -994,6 +997,36 @@ export function PlanDetailPage() {
               onChange={(e) => setMeta({ ...meta, is_published: e.target.checked })}
             />
             已发布
+          </label>
+          <div className="span-all">
+            <div className="field-label">训练目标（AI 识别）</div>
+            <div className="chip-row">
+              {PLAN_GOAL_TAGS.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  className={meta.goal_tags.includes(tag) ? 'on' : ''}
+                  onClick={() => setMeta({ ...meta, goal_tags: toggleTag(meta.goal_tags, tag) })}
+                >
+                  {tag}
+                </button>
+              ))}
+            </div>
+            <span className="field-hint">多选；AI 教练按此筛选，与上方展示栏目无关</span>
+          </div>
+          <label>
+            适用人群（AI 识别）
+            <select
+              value={meta.audience}
+              onChange={(e) => setMeta({ ...meta, audience: e.target.value })}
+            >
+              {PLAN_AUDIENCE_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+            <span className="field-hint">单选；性别互斥过滤走此字段</span>
           </label>
           <div className="meta-field">
             <label>

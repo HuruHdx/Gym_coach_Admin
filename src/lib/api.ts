@@ -495,9 +495,13 @@ export type AdminPlanListItem = {
   muscle_tags: string[]
   split_summary?: string | null
   gear_tags: string[]
+  /** AI 实质：训练目标多选 */
+  goal_tags?: string[]
+  /** AI 实质：适用人群单选 */
+  audience?: string | null
   description?: string | null
   cover_url?: string | null
-  /** 场景标签：三分化 / 四分化 / 博主同款…（与 H5 列表筛对齐） */
+  /** H5 展示栏目（热门计划/博主同款…）；仅前端分组，不影响 AI */
   scene_tag?: string | null
   is_published: boolean
   sort_order: number
@@ -577,6 +581,8 @@ export type AdminPlanPayload = {
   muscle_tags?: string[]
   split_summary?: string | null
   gear_tags?: string[]
+  goal_tags?: string[]
+  audience?: string | null
   description?: string | null
   cover_url?: string | null
   scene_tag?: string | null
