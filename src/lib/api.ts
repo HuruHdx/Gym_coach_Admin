@@ -1303,11 +1303,18 @@ export type EvalAssertion = {
   rubricPrompt?: string
 }
 
+export type EvalCardView = {
+  card_type?: string
+  title?: string
+  items?: Array<{ title?: string; sets?: unknown; reps?: unknown; weight?: unknown }>
+}
+
 export type EvalTrialItem = {
   pass: boolean
   answer?: string
+  cards?: EvalCardView[]
   error?: string | null
-  results?: Array<{ pass?: boolean; reason?: string; metric?: string | null; type?: string; value?: string }>
+  results?: Array<{ pass?: boolean; reason?: string; metric?: string | null; type?: string; value?: string; config?: Record<string, unknown> }>
 }
 
 export type EvalCaseCandidate = {
@@ -1323,7 +1330,12 @@ export type EvalCaseCandidate = {
     summary?: string
     judge_only?: boolean
     note?: string
+    expected_standard?: string
   }
+  problem?: string
+  expected_standard?: string
+  dims?: string[]
+  output_card?: Record<string, unknown> | null
   case_payload: {
     description?: string
     vars?: Record<string, unknown>
@@ -1403,8 +1415,8 @@ export function resolveAiOpsMiss(payload: {
   })
 }
 
-export function fetchAiOpsFeedbacks(status = 'pending') {
-  const params = new URLSearchParams({ status })
+export function fetchAiOpsFeedbacks(status = 'pending', limit = 200) {
+  const params = new URLSearchParams({ status, limit: String(limit) })
   return request<{ items: AiOpsFeedbackItem[]; total: number }>(
     `/api/admin/ai-ops/feedbacks?${params}`,
   )
@@ -1440,8 +1452,8 @@ export function discardAiOpsFeedback(id: number) {
   )
 }
 
-export function fetchEvalCandidates(status?: string) {
-  const params = new URLSearchParams()
+export function fetchEvalCandidates(status?: string, limit = 200) {
+  const params = new URLSearchParams({ limit: String(limit) })
   if (status) params.set('status', status)
   const query = params.toString()
   return request<{ items: EvalCaseCandidate[]; total: number }>(
@@ -1458,7 +1470,12 @@ export function createEvalCandidate(feedbackId: number, note?: string) {
 
 export function patchEvalCandidate(
   id: number,
-  payload: { case_payload?: Record<string, unknown>; assertions?: EvalAssertion[] },
+  payload: {
+    case_payload?: Record<string, unknown>
+    assertions?: EvalAssertion[]
+    dims?: string[]
+    expected_standard?: string
+  },
 ) {
   return request<EvalCaseCandidate>(`/api/admin/ai-ops/candidates/${id}`, {
     method: 'PATCH',
@@ -1480,10 +1497,16 @@ export function forceFixedEvalCandidate(id: number, reason: string) {
   })
 }
 
-export function promoteEvalCandidate(id: number, replaceFile?: string | null) {
+export function promoteEvalCandidate(
+  id: number,
+  options?: { replaceFile?: string | null; direct?: boolean },
+) {
   return request<EvalCaseCandidate>(`/api/admin/ai-ops/candidates/${id}/promote`, {
     method: 'POST',
-    body: JSON.stringify({ replace_file: replaceFile || null }),
+    body: JSON.stringify({
+      replace_file: options?.replaceFile || null,
+      direct: Boolean(options?.direct),
+    }),
   })
 }
 
@@ -1660,6 +1683,7 @@ export type EvalOverview = {
     reproduced: number
     fixed: number
     promoted: number
+    rejected?: number
     pending_misses: number
     plan_gaps: number
     l1_single: number
@@ -1690,6 +1714,7 @@ export type SuiteRunResult = {
   branch?: string | null
   answer: string
   card_title?: string | null
+  cards?: EvalCardView[]
   turns: Array<{
     turn: number
     user: string
@@ -1698,6 +1723,7 @@ export type SuiteRunResult = {
     topic?: string | null
     card_title?: string | null
     card_items?: string[]
+    cards?: EvalCardView[]
   }>
   error?: string | null
   results: Array<{ pass?: boolean; reason?: string; metric?: string | null; type?: string; value?: string }>

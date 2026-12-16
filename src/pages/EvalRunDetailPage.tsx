@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import {
   fetchEvalRunDetail,
   rejudgeEvalRunItem,
   type EvalRunItemRecord,
   type EvalRunRecord,
 } from '../lib/api'
-import { evalRunSuiteLabel } from '../lib/evalLabels'
+import { EVAL_METRIC_LABEL, evalRunSuiteLabel, visibleAssertText } from '../lib/evalLabels'
 import './AiOpsPage.css'
 
 const VERDICT_LABEL: Record<string, string> = {
@@ -18,12 +18,17 @@ const VERDICT_LABEL: Record<string, string> = {
 
 export function EvalRunDetailPage() {
   const { id } = useParams<{ id: string }>()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const metricQuery = searchParams.get('metric') || ''
   const runId = Number(id || 0)
   const [run, setRun] = useState<EvalRunRecord | null>(null)
   const [items, setItems] = useState<EvalRunItemRecord[]>([])
   const [selectedCode, setSelectedCode] = useState<string>('')
-  const [filterMode, setFilterMode] = useState<'all' | 'failed' | 'p0'>('all')
+  const [filterMode, setFilterMode] = useState<'all' | 'failed' | 'p0'>(
+    searchParams.get('failed') === '1' || metricQuery ? 'failed' : 'all',
+  )
   const [domainFilter, setDomainFilter] = useState<string>('all')
+  const [metricFilter, setMetricFilter] = useState(metricQuery)
   const [loading, setLoading] = useState(true)
   const [rejudgingId, setRejudgingId] = useState<number | null>(null)
   const [error, setError] = useState('')
@@ -57,6 +62,12 @@ export function EvalRunDetailPage() {
   )
 
   const groupedCases = useMemo(() => {
+    const failsMetric = (samples: EvalRunItemRecord[], metric: string) =>
+      samples.some((sample) => {
+        const details = sample.assertions_detail || []
+        if (details.some((row) => row.metric === metric && row.pass === false)) return true
+        return sample.domain === metric && !sample.passed
+      })
     const map = new Map<string, EvalRunItemRecord[]>()
     for (const it of items) {
       if (domainFilter !== 'all' && it.domain !== domainFilter) continue
@@ -74,11 +85,12 @@ export function EvalRunDetailPage() {
       samples,
     }))
     return list.filter((g) => {
+      if (metricFilter && !failsMetric(g.samples, metricFilter)) return false
       if (filterMode === 'failed') return !g.allPassed
       if (filterMode === 'p0') return g.p0
       return true
     })
-  }, [items, domainFilter, filterMode])
+  }, [items, domainFilter, filterMode, metricFilter])
 
   const activeSamples = useMemo(() => {
     const match = groupedCases.find((g) => g.code === selectedCode)
@@ -176,6 +188,25 @@ export function EvalRunDetailPage() {
               </button>
             </div>
           </div>
+          {metricFilter ? (
+            <div className="metric-filter-note">
+              正在看「{EVAL_METRIC_LABEL[metricFilter] || metricFilter}」里没通过的题
+              <button
+                type="button"
+                className="text-link"
+                onClick={() => {
+                  setMetricFilter('')
+                  setFilterMode('all')
+                  const next = new URLSearchParams(searchParams)
+                  next.delete('metric')
+                  next.delete('failed')
+                  setSearchParams(next, { replace: true })
+                }}
+              >
+                清除筛选
+              </button>
+            </div>
+          ) : null}
           {domains.length > 1 ? (
             <div style={{ padding: '8px 12px', display: 'flex', gap: 6, flexWrap: 'wrap', borderBottom: '1px solid var(--line)' }}>
               <button type="button" className={`chip ${domainFilter === 'all' ? 'on' : ''}`} onClick={() => setDomainFilter('all')}>
@@ -183,7 +214,7 @@ export function EvalRunDetailPage() {
               </button>
               {domains.map((d) => (
                 <button key={d} type="button" className={`chip ${domainFilter === d ? 'on' : ''}`} onClick={() => setDomainFilter(d)}>
-                  {d}
+                  {EVAL_METRIC_LABEL[d] || d}
                 </button>
               ))}
             </div>
@@ -280,7 +311,7 @@ export function EvalRunDetailPage() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 }}>
                   {sample.assertions_detail.map((a, aIdx) => (
                     <div key={aIdx} className="muted" style={{ fontSize: 13 }}>
-                      {a.pass ? '✅' : '❌'} [{a.metric}] {a.reason || a.value}
+                      {a.pass ? '✅' : '❌'} {visibleAssertText(a)}
                     </div>
                   ))}
                 </div>
