@@ -59,8 +59,8 @@ const OPEN_CASE_STATUS = new Set(['draft', 'reproduced', 'not_reproducible', 'fi
 
 const RUN_CASE_COUNT: Record<string, number> = {
   smoke: 46,
-  core_long: 16,
-  full_release: 74,
+  core_long: 17,
+  full_release: 75,
 }
 
 const SCOPE_CHOICES = [
@@ -72,15 +72,15 @@ const SCOPE_CHOICES = [
   },
   {
     value: 'core_long',
-    title: '多轮对话（16 题）',
+    title: '多轮对话（17 题）',
     badge: '',
     hint: '专项测长记忆、局部改稿、伤病冲突与确认卡闭环（约 40 秒）',
   },
   {
     value: 'full_release',
-    title: '发版全量（74 题）',
+    title: '发版全量（75 题）',
     badge: '',
-    hint: '上线前最终验收：单轮全量 58 题 + 多轮 16 题合并出成绩单（约 2～4 分钟）',
+    hint: '上线前最终验收：单轮全量 58 题 + 多轮 17 题合并出成绩单（约 2～4 分钟）',
   },
 ] as const
 
