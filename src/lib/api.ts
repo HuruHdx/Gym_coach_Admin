@@ -1653,10 +1653,19 @@ export type EvalRunItemRecord = {
   raw_metadata: {
     turns?: Array<{
       turn?: number
+      index?: number
       user?: string
+      text?: string
       answer?: string
+      text_block?: string
       route?: string
       card_title?: string
+      card_items?: string[]
+      profile_confirm_card?: {
+        title?: string
+        status?: string
+        items?: Array<{ title?: string; subtitle?: string }>
+      } | null
     }>
     card?: Record<string, unknown> | null
     adopted?: Record<string, unknown> | null

@@ -208,15 +208,20 @@ export function EvalRunDetailPage() {
             </div>
           ) : null}
           {domains.length > 1 ? (
-            <div style={{ padding: '8px 12px', display: 'flex', gap: 6, flexWrap: 'wrap', borderBottom: '1px solid var(--line)' }}>
-              <button type="button" className={`chip ${domainFilter === 'all' ? 'on' : ''}`} onClick={() => setDomainFilter('all')}>
-                全领域
-              </button>
-              {domains.map((d) => (
-                <button key={d} type="button" className={`chip ${domainFilter === d ? 'on' : ''}`} onClick={() => setDomainFilter(d)}>
-                  {EVAL_METRIC_LABEL[d] || d}
-                </button>
-              ))}
+            <div className="domain-filter">
+              <select
+                className="toolbar-select"
+                value={domainFilter}
+                aria-label="按领域筛选"
+                onChange={(e) => setDomainFilter(e.target.value)}
+              >
+                <option value="all">全领域</option>
+                {domains.map((d) => (
+                  <option key={d} value={d}>
+                    {EVAL_METRIC_LABEL[d] || d}
+                  </option>
+                ))}
+              </select>
             </div>
           ) : null}
           <div className="list">
@@ -277,21 +282,42 @@ export function EvalRunDetailPage() {
 
               <div className="thread">
                 {sample.raw_metadata?.turns?.length ? (
-                  sample.raw_metadata.turns.map((t, idx) => (
+                  sample.raw_metadata.turns.map((t, idx) => {
+                    const turnNo = t.turn ?? (t.index != null ? t.index + 1 : idx + 1)
+                    const confirm = t.profile_confirm_card
+                    const confirmLine = confirm
+                      ? `确认卡《${confirm.title || '未命名'}》：${(confirm.items || [])
+                          .map((item) => `${item.title || ''}(${item.subtitle || ''})`)
+                          .join('、')}`
+                      : ''
+                    const cardLine =
+                      t.card_title && t.card_items?.length ? t.card_items.join(' · ') : ''
+                    return (
                     <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                       <div className="bubble user">
-                        <div className="bubble-role">第 {t.turn ?? idx + 1} 轮 用户</div>
-                        <div>{t.user}</div>
+                        <div className="bubble-role">第 {turnNo} 轮 用户</div>
+                        <div>{t.user || t.text || '（无文本）'}</div>
                       </div>
                       <div className="bubble assistant">
                         <div className="bubble-role">
                           教练 {t.route ? `· ${t.route}` : ''}
                           {t.card_title ? ` · 出卡《${t.card_title}》` : ''}
                         </div>
-                        <div>{t.answer || '（无文本）'}</div>
+                        <div style={{ whiteSpace: 'pre-wrap' }}>{t.answer || t.text_block || '（无文本）'}</div>
+                        {confirmLine ? (
+                          <div className="muted" style={{ marginTop: 6, fontSize: 12 }}>
+                            {confirmLine}
+                          </div>
+                        ) : null}
+                        {cardLine ? (
+                          <div className="muted" style={{ marginTop: 4, fontSize: 12 }}>
+                            {cardLine}
+                          </div>
+                        ) : null}
                       </div>
                     </div>
-                  ))
+                    )
+                  })
                 ) : (
                   <>
                     <div className="bubble user">
@@ -309,11 +335,35 @@ export function EvalRunDetailPage() {
               <div style={{ marginTop: 10 }}>
                 <strong>逐条断言（{sample.assertions_detail.length}）</strong>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 }}>
-                  {sample.assertions_detail.map((a, aIdx) => (
-                    <div key={aIdx} className="muted" style={{ fontSize: 13 }}>
-                      {a.pass ? '✅' : '❌'} {visibleAssertText(a)}
-                    </div>
-                  ))}
+                  {sample.assertions_detail.map((a, aIdx) => {
+                    const reason = String(a.reason || '').trim()
+                    const checkpoint = String(a.value || '').trim()
+                    const showJudge = a.type === 'llm-rubric' && Boolean(reason)
+                    const showCheckpoint =
+                      Boolean(checkpoint) && !checkpoint.includes('file://') && !checkpoint.endsWith('.js')
+                    const scoreLabel = a.score != null ? ` · ${a.score} 分` : ''
+                    return (
+                      <div key={aIdx} className={`assert-line ${a.pass ? '' : 'fail'}`}>
+                        {showJudge ? (
+                          <>
+                            <div>
+                              {a.pass ? '✅' : '❌'} 裁判理由{scoreLabel}：{reason}
+                            </div>
+                            {showCheckpoint ? (
+                              <details>
+                                <summary>查看评分标准</summary>
+                                <div>{checkpoint}</div>
+                              </details>
+                            ) : null}
+                          </>
+                        ) : (
+                          <div>
+                            {a.pass ? '✅' : '❌'} {visibleAssertText(a)}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
               </div>
 

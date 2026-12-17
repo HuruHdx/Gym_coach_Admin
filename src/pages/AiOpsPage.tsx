@@ -1400,7 +1400,7 @@ function ReviewPane(props: {
             </label>
             {cause || problem ? (
               <div className="diag-box">
-                <strong>问题出在哪</strong>
+                <strong>问题诊断</strong>
                 <div>
                   {cause ? `${cause}。` : ''}
                   {problem}
@@ -1449,7 +1449,7 @@ function ReviewPane(props: {
               disabled={props.busy}
               onClick={() => props.onGenerate(props.regenNote)}
             >
-              {candidate ? '按意见重新整理' : '整理成评测标准'}
+              {candidate ? '按意见重生成' : '生成标准'}
             </button>
           </div>
         ) : null}
@@ -1479,22 +1479,22 @@ function ReviewPane(props: {
 
       <div className="section-card">
         <div className="section-head">
-          <h2 className="section-title">验证与操作</h2>
-          {candidate?.status === 'promoted' ? <span className="badge ok">已收入评测集</span> : null}
+          <h2 className="section-title">验证与入库</h2>
+          {candidate?.status === 'promoted' ? <span className="badge ok">已入题库</span> : null}
         </div>
         <div className="actions">
           {candidate && !closed ? (
             <button type="button" className="ghost" disabled={props.busy} onClick={props.onTrial}>
-              {props.busy ? '重跑中…' : '用最新模型重跑看看'}
+              {props.busy ? '重跑中…' : '重跑验证'}
             </button>
           ) : null}
           {candidate && !closed ? (
             <button type="button" className="primary" disabled={props.busy || gateBlocked} onClick={() => void handlePromote()}>
-              收入评测集
+              加入题库
             </button>
           ) : null}
           <button type="button" className="ghost" disabled={props.busy} onClick={props.onCopy}>
-            {props.copied ? '已复制' : '复制现场'}
+            {props.copied ? '已复制' : '复制复现信息'}
           </button>
           {!closed ? (
             <button type="button" className="ghost danger" disabled={props.busy} onClick={props.onIgnore}>
@@ -1507,7 +1507,7 @@ function ReviewPane(props: {
           <div key={index} className="trial-run">
             <div className="section-head">
               <strong>新回复 {index + 1}</strong>
-              <span className={`badge ${item.pass ? 'ok' : 'wait'}`}>{item.pass ? '看着没明显问题' : '和期望还有差距'}</span>
+              <span className={`badge ${item.pass ? 'ok' : 'wait'}`}>{item.pass ? '规则通过' : '未通过'}</span>
             </div>
             <p>{item.answer || '（没有文字回复）'}</p>
             <CardBlock cards={item.cards || []} />
@@ -1993,25 +1993,32 @@ function ScoreboardPane(props: {
 
             <div className="metric-list">
               {metricRows.map((row) => {
-                const width = row.rate == null ? 0 : Math.max(0, Math.min(100, row.rate * 100))
                 const body = (
                   <>
-                    <span className="metric-name">{row.label}</span>
-                    <span className="num metric-frac">
-                      {row.total ? `${row.passed}/${row.total}` : '—'}
-                    </span>
-                    <span className="metric-bar" aria-hidden="true">
-                      <span style={{ width: `${width}%` }} />
-                    </span>
-                    <span className="num metric-pct">{row.rate == null ? '—' : `${(row.rate * 100).toFixed(0)}%`}</span>
-                    <span className={`num metric-delta ${row.delta?.startsWith('-') ? 'delta-down' : row.delta?.startsWith('+') ? 'delta-up' : ''}`}>
-                      {row.delta || ''}
-                    </span>
+                    <div className="metric-tile-top">
+                      <span className="metric-name">{row.label}</span>
+                      <span className={`num metric-pct${row.rate == null ? ' empty' : ''}`}>
+                        {row.rate == null ? '—' : `${(row.rate * 100).toFixed(0)}%`}
+                      </span>
+                    </div>
+                    <div className="metric-tile-bot">
+                      <span className="num metric-meta">
+                        <span className="metric-frac">{row.total ? `${row.passed}/${row.total}` : '—'}</span>
+                        {row.delta ? (
+                          <span
+                            className={`metric-delta ${row.delta.startsWith('-') ? 'delta-down' : row.delta.startsWith('+') ? 'delta-up' : ''}`}
+                          >
+                            {row.delta}
+                          </span>
+                        ) : null}
+                      </span>
+                      {row.bad ? <span className="metric-fail-link">查看失败 →</span> : null}
+                    </div>
                   </>
                 )
                 if (!row.bad) {
                   return (
-                    <div key={row.key} className="metric-row">
+                    <div key={row.key} className="metric-tile">
                       {body}
                     </div>
                   )
@@ -2020,7 +2027,7 @@ function ScoreboardPane(props: {
                   <button
                     key={row.key}
                     type="button"
-                    className="metric-row bad"
+                    className="metric-tile bad"
                     onClick={() => props.onNavigateRun(latest.id, row.key)}
                   >
                     {body}
