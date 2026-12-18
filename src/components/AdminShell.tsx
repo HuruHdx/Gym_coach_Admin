@@ -1,15 +1,30 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { useEffect, useState, type FormEvent } from 'react'
+import {
+  ClipboardCheck,
+  Dumbbell,
+  LayoutDashboard,
+  Library,
+  LogOut,
+  Search,
+  Sparkles,
+} from 'lucide-react'
 import { fetchAdminHealth, type AdminHealth } from '../lib/api'
 import { clearSession, getUsername } from '../lib/auth'
+import {
+  THEME_OPTIONS,
+  applyTheme,
+  readStoredTheme,
+  type ThemeKey,
+} from '../lib/theme'
 import './AdminShell.css'
 
 const NAV = [
-  { to: '/dashboard', label: '工作台' },
-  { to: '/exercises', label: '动作库' },
-  { to: '/plans', label: '计划模板' },
-  { to: '/studio', label: '内容工坊' },
-  { to: '/eval', label: '评测中心' },
+  { to: '/dashboard', label: '工作台', icon: LayoutDashboard },
+  { to: '/exercises', label: '动作库', icon: Dumbbell },
+  { to: '/plans', label: '计划模板', icon: Library },
+  { to: '/studio', label: '内容工坊', icon: Sparkles },
+  { to: '/eval', label: '评测中心', icon: ClipboardCheck },
 ]
 
 export function AdminShell() {
@@ -17,7 +32,13 @@ export function AdminShell() {
   const [health, setHealth] = useState<AdminHealth | null>(null)
   const [healthError, setHealthError] = useState('')
   const [search, setSearch] = useState('')
+  const [theme, setTheme] = useState<ThemeKey>(() => readStoredTheme())
   const username = getUsername() || 'admin'
+
+  function onPickTheme(next: ThemeKey) {
+    applyTheme(next)
+    setTheme(next)
+  }
 
   useEffect(() => {
     let alive = true
@@ -48,61 +69,73 @@ export function AdminShell() {
     <div className="app-shell">
       <aside className="side">
         <div className="brand">
-          <span className="mark">GC</span>
-          <span>
-            GymCoach
-            <small>ASSET OS</small>
+          <span className="mark" aria-hidden="true">
+            <Dumbbell size={16} strokeWidth={1.5} />
           </span>
+          <span className="brand-title">GymCoach Admin</span>
         </div>
-        <div className="nav-label">Workspace</div>
-        <nav className="nav">
-          {NAV.map((item) => (
-            <NavLink key={item.to} to={item.to} className={({ isActive }) => (isActive ? 'on' : undefined)}>
-              {item.label}
-            </NavLink>
-          ))}
+        <nav className="nav" aria-label="主导航">
+          {NAV.map((item) => {
+            const Icon = item.icon
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                className={({ isActive }) => (isActive ? 'on' : undefined)}
+              >
+                <Icon size={18} strokeWidth={1.5} className="nav-ico" aria-hidden="true" />
+                {item.label}
+              </NavLink>
+            )
+          })}
         </nav>
-        <div className="side-status">
-          {healthError ? (
-            <span className="bad">● health 异常 · {healthError}</span>
-          ) : health ? (
-            <span className="ok">
-              ● 系统正常 · <span className="num">{health.exercises.toLocaleString()}</span> 动作
-            </span>
-          ) : (
-            <span>● 连接 API…</span>
-          )}
+        <div className="side-foot">
+          <div className="theme-picker" role="group" aria-label="主题">
+            <span className="theme-picker-label">主题</span>
+            <div className="theme-dots">
+              {THEME_OPTIONS.map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  className={`theme-dot${theme === opt.key ? ' on' : ''}`}
+                  style={{ ['--swatch' as string]: opt.swatch }}
+                  title={opt.label}
+                  aria-label={opt.label}
+                  aria-pressed={theme === opt.key}
+                  onClick={() => onPickTheme(opt.key)}
+                />
+              ))}
+            </div>
+          </div>
+          <div className="side-status">
+            {healthError ? (
+              <span className="bad">● health 异常</span>
+            ) : health ? (
+              <span className="ok">
+                <span className="pulse-dot" aria-hidden="true" />
+                系统正常
+              </span>
+            ) : (
+              <span>● 连接 API…</span>
+            )}
+          </div>
+          <button type="button" className="side-logout" onClick={logout} title="退出登录">
+            <LogOut size={15} strokeWidth={1.5} aria-hidden="true" />
+            <span>{username}</span>
+          </button>
         </div>
       </aside>
       <section className="workspace">
         <header className="top">
           <form className="global-search" onSubmit={onSearch}>
-            <svg className="search-ico" viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" strokeWidth="2" />
-              <path
-                d="M16.5 16.5 21 21"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-              />
-            </svg>
+            <Search size={15} strokeWidth={1.5} className="search-ico" aria-hidden="true" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索动作、别名或 ID…"
+              placeholder="搜索动作…"
+              aria-label="搜索动作"
             />
           </form>
-          <div className="operator">
-            <span className="num">
-              {health
-                ? `${health.coach_core} 主力 · ${health.with_image_start} 有起势图`
-                : '同步中'}
-            </span>
-            <button type="button" className="avatar" onClick={logout} title="退出登录">
-              {username.slice(0, 2).toUpperCase()}
-            </button>
-          </div>
         </header>
         <div className="view-host">
           <Outlet />

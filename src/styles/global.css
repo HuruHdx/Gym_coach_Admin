@@ -14,6 +14,9 @@ body,
 
 html {
   background: var(--bg);
+  transition:
+    background-color 200ms ease,
+    color 200ms ease;
 }
 
 body {
@@ -23,6 +26,22 @@ body {
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   -webkit-font-smoothing: antialiased;
+  transition:
+    background-color 200ms ease,
+    color 200ms ease,
+    border-color 200ms ease;
+}
+
+/* 卡片/面板换肤过渡（不波及 Recharts SVG 路径） */
+.panel,
+.card,
+.dash .panel,
+.eval-center .panel,
+.eval-center .card {
+  transition:
+    background-color 200ms ease,
+    color 200ms ease,
+    border-color 200ms ease;
 }
 
 #root {

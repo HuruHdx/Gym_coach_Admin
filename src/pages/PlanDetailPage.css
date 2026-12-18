@@ -55,7 +55,7 @@
 }
 
 .plan-detail .state.error {
-  color: #ff8d7a;
+  color: var(--danger);
 }
 
 .plan-detail .state.ok {
@@ -387,7 +387,7 @@
 }
 
 .plan-detail .danger {
-  color: #ff8d7a !important;
+  color: var(--danger) !important;
 }
 
 .plan-detail .block-toolbar {
@@ -509,13 +509,13 @@
 }
 
 .plan-detail .media-badge.demo {
-  background: rgba(196, 250, 112, 0.18);
-  color: var(--f-accent, #c4fa70);
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 .plan-detail .media-badge.highlight {
-  background: rgba(99, 179, 237, 0.18);
-  color: #7dd3fc;
+  background: var(--done-bg);
+  color: var(--done);
 }
 
 .plan-detail .order-col {

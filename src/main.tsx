@@ -3,10 +3,11 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import App from './App'
 import { FeedbackHost } from './feedback'
+import { initTheme } from './lib/theme'
 import './styles/tokens.css'
 import './styles/global.css'
 
-document.documentElement.dataset.theme = 'forge'
+initTheme()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

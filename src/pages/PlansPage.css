@@ -107,7 +107,7 @@
 }
 
 .plans-page .state.error {
-  color: #ff8d7a;
+  color: var(--danger);
 }
 
 .plans-page .meta-line {
@@ -241,7 +241,7 @@
 }
 
 .plans-page .row-actions .danger {
-  color: #ff8d7a;
+  color: var(--danger);
 }
 
 .plans-page .empty {

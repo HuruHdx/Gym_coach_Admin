@@ -1794,4 +1794,99 @@ export function evalRunStreamUrl(runId: number) {
   return `${API_BASE}/api/admin/ai-ops/eval-runs/${runId}/stream`
 }
 
+export type RuntimeDays = 1 | 7 | 30
+
+export type RuntimeOverviewKpi = {
+  total_requests: number
+  requests_delta_pct: number | null
+  estimated_cost_cny: number
+  total_tokens: number
+  avg_tokens_per_request: number
+  p50_ms: number | null
+  p95_ms: number | null
+  tool_calls_total: number
+  tool_error_rate: number
+  tool_error_count: number
+  verify_reject_count: number
+  fallback_count: number
+}
+
+export type RuntimeDailyPoint = {
+  label: string
+  date: string
+  requests: number
+  cost_cny: number
+}
+
+export type RuntimeModelBreakdown = {
+  model: string
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  cost_cny: number
+  share_pct: number
+}
+
+export type RuntimeToolHealth = {
+  tool_name: string
+  calls: number
+  error_count: number
+  reject_count: number
+  top_reject_reason: string | null
+  avg_ms: number | null
+}
+
+export type RuntimeOverview = {
+  days: RuntimeDays
+  kpi: RuntimeOverviewKpi
+  daily_series: RuntimeDailyPoint[]
+  model_breakdown: RuntimeModelBreakdown[]
+  tool_health: RuntimeToolHealth[]
+}
+
+export type RuntimeAnomalyTag = {
+  kind: string
+  label: string
+  tone: 'danger' | 'warn' | string
+}
+
+export type RuntimeAnomalyItem = {
+  trace_id: number | null
+  user_id: number | null
+  created_at: string | null
+  user_text: string
+  elapsed_ms: number | null
+  route: string | null
+  tags: RuntimeAnomalyTag[]
+  detail: string
+  langfuse_url: string | null
+}
+
+export type RuntimeAnomaliesResult = {
+  items: RuntimeAnomalyItem[]
+  counts: {
+    all: number
+    tool_error: number
+    verify_reject: number
+    fallback: number
+    slow: number
+  }
+}
+
+export function fetchRuntimeOverview(days: RuntimeDays = 7) {
+  return request<RuntimeOverview>(`/api/admin/ai-ops/runtime-overview?days=${days}`)
+}
+
+export function fetchRuntimeAnomalies(params: {
+  days: RuntimeDays
+  kind?: string
+  limit?: number
+}) {
+  const q = new URLSearchParams()
+  q.set('days', String(params.days))
+  if (params.kind) q.set('kind', params.kind)
+  if (params.limit != null) q.set('limit', String(params.limit))
+  return request<RuntimeAnomaliesResult>(`/api/admin/ai-ops/anomalies?${q}`)
+}
+
 export { API_BASE }

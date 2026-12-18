@@ -1,18 +1,20 @@
-/* 内容工坊 · forge 深色主题（全部限定在 .studio 下） */
+/* 内容工坊 · 映射全局主题语义色（全部限定在 .studio 下） */
 
 .studio {
-  --f-bg: #0d0f0e;
-  --f-surface: #171b18;
-  --f-surface-2: #1d221e;
-  --f-line: #2a312b;
-  --f-text: #e8ece6;
-  --f-text-2: #a4aca2;
-  --f-text-3: #6f776d;
-  --f-accent: #c7f36b;
-  --f-accent-ink: #11160a;
-  --f-green: #63d69b;
-  --f-amber: #f0b35a;
-  --f-red: #ff7d73;
+  --f-bg: var(--bg);
+  --f-surface: var(--surface);
+  --f-surface-2: var(--surface-2);
+  --f-line: var(--line);
+  --f-text: var(--text-1);
+  --f-text-2: var(--text-2);
+  --f-text-3: var(--text-3);
+  --f-accent: var(--accent);
+  --f-accent-ink: var(--accent-ink);
+  --f-green: var(--done);
+  --f-amber: var(--warn);
+  --f-red: var(--danger);
+  --f-elevated: var(--surface);
+  --f-panel: var(--surface-2);
 
   position: relative;
   display: flex;
@@ -21,10 +23,10 @@
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  padding: 14px 16px;
-  border: 1px solid var(--f-line);
-  border-radius: 14px;
-  background: var(--f-bg);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   color: var(--f-text);
   font-size: 14px;
 }
@@ -165,8 +167,8 @@
 }
 
 .studio .btn.danger {
-  border-color: color-mix(in srgb, #f07178 55%, var(--f-line));
-  color: #f07178;
+  border-color: color-mix(in srgb, var(--f-red) 55%, var(--f-line));
+  color: var(--f-red);
   background: transparent;
 }
 
@@ -321,15 +323,15 @@
   background: var(--f-surface-2);
   font-size: 13px;
   transform: translateX(-50%);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow);
   animation: studio-toast-in 0.18s ease-out;
 }
 .studio .toast.ok {
-  border-color: rgba(99, 214, 155, 0.5);
+  border-color: color-mix(in srgb, var(--f-green) 50%, transparent);
   color: var(--f-green);
 }
 .studio .toast.err {
-  border-color: rgba(255, 125, 115, 0.55);
+  border-color: color-mix(in srgb, var(--f-red) 55%, transparent);
   color: var(--f-red);
 }
 
@@ -352,9 +354,9 @@
   align-items: center;
   gap: 12px;
   padding: 10px 14px;
-  border: 1px solid rgba(240, 179, 90, 0.55);
+  border: 1px solid color-mix(in srgb, var(--f-amber) 55%, transparent);
   border-radius: 10px;
-  background: rgba(240, 179, 90, 0.08);
+  background: color-mix(in srgb, var(--f-amber) 8%, transparent);
 }
 .studio .warn-text {
   display: flex;
@@ -372,7 +374,7 @@
   margin-top: 6px;
   padding: 6px 8px;
   border-radius: 6px;
-  background: rgba(0, 0, 0, 0.35);
+  background: var(--warn-bg);
   color: var(--f-text-2);
   font-size: 12px;
 }
@@ -393,11 +395,11 @@
 }
 .studio .icon-sq.amber {
   background: var(--f-amber);
-  color: #1c1305;
+  color: var(--surface);
 }
 .studio .icon-sq.red {
   background: var(--f-red);
-  color: #230a07;
+  color: var(--surface);
 }
 
 /* ───── 三栏骨架 ───── */
@@ -459,18 +461,18 @@
   line-height: 1;
 }
 .studio .role-tag.readonly {
-  border-color: rgba(143, 160, 232, 0.45);
-  background: rgba(143, 160, 232, 0.12);
-  color: #8fa0e8;
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 .studio .role-tag.ops {
-  border-color: rgba(99, 214, 155, 0.45);
-  background: rgba(99, 214, 155, 0.12);
+  border-color: color-mix(in srgb, var(--f-green) 45%, transparent);
+  background: color-mix(in srgb, var(--f-green) 12%, transparent);
   color: var(--f-green);
 }
 .studio .role-tag.produce {
-  border-color: rgba(240, 179, 90, 0.45);
-  background: rgba(240, 179, 90, 0.12);
+  border-color: color-mix(in srgb, var(--f-amber) 45%, transparent);
+  background: color-mix(in srgb, var(--f-amber) 12%, transparent);
   color: var(--f-amber);
 }
 
@@ -526,7 +528,7 @@
 }
 .studio .qcard.on {
   border-color: var(--f-accent);
-  background: rgba(199, 243, 107, 0.08);
+  background: color-mix(in srgb, var(--f-accent) 8%, transparent);
 }
 .studio .qcard.bad {
   border-left: 3px solid var(--f-red);
@@ -599,29 +601,29 @@
   white-space: nowrap;
 }
 .studio .tag.ok {
-  border-color: rgba(99, 214, 155, 0.5);
-  background: rgba(99, 214, 155, 0.1);
+  border-color: color-mix(in srgb, var(--f-green) 50%, transparent);
+  background: color-mix(in srgb, var(--f-green) 10%, transparent);
   color: var(--f-green);
 }
 .studio .tag.run {
-  border-color: rgba(199, 243, 107, 0.45);
-  background: rgba(199, 243, 107, 0.1);
+  border-color: color-mix(in srgb, var(--f-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--f-accent) 10%, transparent);
   color: var(--f-accent);
 }
 .studio .tag.amber {
-  border-color: rgba(240, 179, 90, 0.5);
-  background: rgba(240, 179, 90, 0.1);
+  border-color: color-mix(in srgb, var(--f-amber) 50%, transparent);
+  background: color-mix(in srgb, var(--f-amber) 10%, transparent);
   color: var(--f-amber);
 }
 .studio .tag.red {
-  border-color: rgba(255, 125, 115, 0.5);
-  background: rgba(255, 125, 115, 0.1);
+  border-color: color-mix(in srgb, var(--f-red) 50%, transparent);
+  background: color-mix(in srgb, var(--f-red) 10%, transparent);
   color: var(--f-red);
 }
 .studio .tag.info {
-  border-color: rgba(120, 170, 255, 0.4);
-  background: rgba(120, 170, 255, 0.08);
-  color: #9cc0ff;
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 .studio .tag.mute {
   color: var(--f-text-3);
@@ -671,11 +673,11 @@
   justify-content: space-between;
 }
 .studio .card.fail {
-  border-color: rgba(255, 125, 115, 0.6);
-  background: rgba(255, 125, 115, 0.06);
+  border-color: color-mix(in srgb, var(--f-red) 60%, transparent);
+  background: color-mix(in srgb, var(--f-red) 6%, transparent);
 }
 .studio .card.hold {
-  border-color: rgba(240, 179, 90, 0.5);
+  border-color: color-mix(in srgb, var(--f-amber) 50%, transparent);
 }
 .studio .fail-text {
   margin: 0;
@@ -758,7 +760,7 @@
   flex: 1;
 }
 .studio .dashed-note.ok {
-  border-color: rgba(99, 214, 155, 0.4);
+  border-color: color-mix(in srgb, var(--f-green) 40%, transparent);
   color: var(--f-green);
 }
 
@@ -892,7 +894,7 @@
   flex: 1;
   height: 100%;
   border-radius: 1px;
-  background: #3c463d;
+  background: var(--surface-3);
   transform-origin: center;
 }
 .studio .wave-anchor {
@@ -918,7 +920,7 @@
   bottom: 0;
   border-right: 2px solid var(--f-accent);
   border-left: 2px solid var(--f-accent);
-  background: rgba(199, 243, 107, 0.22);
+  background: color-mix(in srgb, var(--f-accent) 22%, transparent);
   pointer-events: none;
 }
 .studio .handle {
@@ -949,7 +951,7 @@
   inset: 0;
   display: grid;
   place-items: center;
-  background: rgba(13, 15, 14, 0.5);
+  background: color-mix(in srgb, var(--f-bg) 55%, transparent);
   color: var(--f-text-2);
   font-size: 12px;
   pointer-events: none;
@@ -983,7 +985,7 @@
 .studio .wave.zoom .sel {
   border-left-width: 3px;
   border-right-width: 3px;
-  background: rgba(199, 243, 107, 0.34);
+  background: color-mix(in srgb, var(--f-accent) 34%, transparent);
   z-index: 2;
 }
 .studio .wave.zoom .zoom-shade {
@@ -999,7 +1001,7 @@
   place-items: center;
   width: 18px;
   height: 36px;
-  color: #142006;
+  color: var(--f-accent-ink);
   font-size: 11px;
   font-weight: 700;
   line-height: 1;
@@ -1064,18 +1066,18 @@
   cursor: pointer;
 }
 .studio .chip.green {
-  border-color: rgba(99, 214, 155, 0.5);
-  background: rgba(99, 214, 155, 0.08);
+  border-color: color-mix(in srgb, var(--f-green) 50%, transparent);
+  background: color-mix(in srgb, var(--f-green) 8%, transparent);
   color: var(--f-green);
 }
 .studio .chip.amber {
-  border-color: rgba(240, 179, 90, 0.5);
-  background: rgba(240, 179, 90, 0.08);
+  border-color: color-mix(in srgb, var(--f-amber) 50%, transparent);
+  background: color-mix(in srgb, var(--f-amber) 8%, transparent);
   color: var(--f-amber);
 }
 .studio .chip.red {
-  border-color: rgba(255, 125, 115, 0.5);
-  background: rgba(255, 125, 115, 0.08);
+  border-color: color-mix(in srgb, var(--f-red) 50%, transparent);
+  background: color-mix(in srgb, var(--f-red) 8%, transparent);
   color: var(--f-red);
 }
 .studio .chip.on {
@@ -1109,12 +1111,12 @@
   font-size: 12px;
 }
 .studio .pill.warn {
-  border-color: color-mix(in srgb, var(--f-amber, #f0b35a) 70%, var(--f-line));
-  color: var(--f-amber, #f0b35a);
+  border-color: color-mix(in srgb, var(--f-amber) 70%, var(--f-line));
+  color: var(--f-amber);
 }
 .studio .pill.soft-warn {
-  border-color: color-mix(in srgb, var(--f-amber, #f0b35a) 45%, var(--f-line));
-  color: var(--f-amber, #f0b35a);
+  border-color: color-mix(in srgb, var(--f-amber) 45%, var(--f-line));
+  color: var(--f-amber);
 }
 .studio .selbar-actions {
   display: flex;
@@ -1126,19 +1128,19 @@
   min-height: 36px;
   padding: 8px 14px;
   border-color: var(--f-accent);
-  background: color-mix(in srgb, var(--f-accent) 18%, var(--f-elevated, var(--f-surface)));
+  background: color-mix(in srgb, var(--f-accent) 18%, var(--f-elevated));
   color: var(--f-accent);
   font-weight: 700;
   font-size: 13px;
 }
 .studio .selbar-actions .btn.sel-primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--f-accent) 28%, var(--f-elevated, var(--f-surface)));
+  background: color-mix(in srgb, var(--f-accent) 28%, var(--f-elevated));
 }
 .studio .selbar-actions .btn.sel-secondary {
   min-height: 36px;
   padding: 8px 12px;
   border-color: var(--f-line);
-  background: var(--f-elevated, var(--f-surface));
+  background: var(--f-elevated);
   color: var(--f-text);
   font-weight: 600;
   font-size: 13px;
@@ -1219,7 +1221,7 @@
   z-index: 1;
 }
 .studio .produced-chip-del:hover {
-  background: color-mix(in srgb, var(--f-red, #f07178) 85%, #000);
+  background: color-mix(in srgb, var(--f-red) 85%, #000);
 }
 .studio .produced-chip img,
 .studio .produced-ico {
@@ -1227,7 +1229,7 @@
   place-items: center;
   width: 100%;
   height: 48px;
-  background: #101411;
+  background: var(--f-surface-2);
   object-fit: cover;
   font-size: 11px;
   color: var(--f-text-3);
@@ -1268,7 +1270,7 @@
 .studio .drawer-head.transcript-toggle {
   border: 1px solid var(--f-line);
   border-radius: 10px;
-  background: var(--f-elevated, var(--f-surface));
+  background: var(--f-elevated);
   padding: 12px 14px;
   margin-bottom: 8px;
 }
@@ -1317,7 +1319,7 @@
   cursor: pointer;
 }
 .studio .drawer-list button.on {
-  background: rgba(199, 243, 107, 0.1);
+  background: color-mix(in srgb, var(--f-accent) 10%, transparent);
   color: var(--f-accent);
 }
 .studio .drawer-list .num {
@@ -1516,7 +1518,7 @@
   padding: 10px 12px;
   border: 1px solid var(--f-line);
   border-radius: 8px;
-  background: var(--f-elevated, var(--f-surface));
+  background: var(--f-elevated);
 }
 .studio .bind-sku-current-text {
   display: flex;
@@ -1536,14 +1538,14 @@
   box-sizing: border-box;
   border: 1px solid var(--f-line);
   border-radius: 8px;
-  background: var(--f-elevated, var(--f-surface));
+  background: var(--f-elevated);
   color: var(--f-text);
   padding: 8px 10px;
   font-size: 16px;
   outline: none;
 }
 .studio .bind-sku-filter:focus {
-  border-color: var(--f-accent, #2d6a4f);
+  border-color: var(--f-accent);
 }
 .studio .bind-sku-list {
   list-style: none;
@@ -1556,7 +1558,7 @@
   overflow: auto;
   border: 1px solid var(--f-line);
   border-radius: 8px;
-  background: var(--f-elevated, var(--f-surface));
+  background: var(--f-elevated);
 }
 .studio .bind-sku-list .pad {
   padding: 10px 12px;
@@ -1579,10 +1581,10 @@
   border-bottom: none;
 }
 .studio .bind-sku-item:hover {
-  background: color-mix(in srgb, var(--f-accent, #2d6a4f) 12%, transparent);
+  background: color-mix(in srgb, var(--f-accent) 12%, transparent);
 }
 .studio .bind-sku-item.on {
-  background: color-mix(in srgb, var(--f-accent, #2d6a4f) 18%, transparent);
+  background: color-mix(in srgb, var(--f-accent) 18%, transparent);
 }
 .studio .bind-sku-item.create {
   color: var(--f-text-2);
@@ -1615,7 +1617,7 @@
 .studio .bind-sku-name em {
   font-style: normal;
   font-weight: 500;
-  color: var(--f-accent, #2d6a4f);
+  color: var(--f-accent);
 }
 .studio .bind-sku-meta {
   font-size: 11px;
@@ -1651,7 +1653,7 @@
   width: 100%;
   text-align: left;
   border: 1px solid var(--f-line);
-  background: var(--f-elevated, var(--f-surface));
+  background: var(--f-elevated);
   color: var(--f-text);
   border-radius: 8px;
   padding: 8px 10px;
@@ -1665,7 +1667,7 @@
 }
 .studio .cand-btn.on {
   border-color: var(--f-accent);
-  background: color-mix(in srgb, var(--f-accent) 14%, var(--f-elevated, var(--f-surface)));
+  background: color-mix(in srgb, var(--f-accent) 14%, var(--f-elevated));
 }
 .studio .ops-line.text-ops {
   gap: 12px;
@@ -1697,7 +1699,7 @@
   box-sizing: border-box;
   border: 1px solid var(--f-line);
   border-radius: 8px;
-  background: var(--f-elevated, var(--f-surface));
+  background: var(--f-elevated);
   color: var(--f-text);
   padding: 8px 10px;
   font-size: 16px;
@@ -1731,7 +1733,7 @@
   gap: 8px;
   border: 1px solid var(--f-line);
   border-radius: 10px;
-  background: var(--f-elevated, var(--f-surface));
+  background: var(--f-elevated);
   padding: 10px 12px;
 }
 .studio .demo-pick-row.prefer {
@@ -1865,7 +1867,7 @@
 }
 .studio .arow.on {
   border-color: var(--f-accent);
-  background: rgba(199, 243, 107, 0.07);
+  background: color-mix(in srgb, var(--f-accent) 7%, transparent);
 }
 .studio .chatty-fold {
   display: flex;
@@ -1879,9 +1881,9 @@
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  border: 1px dashed color-mix(in srgb, #e6a23c 45%, var(--f-line));
+  border: 1px dashed color-mix(in srgb, var(--f-amber) 45%, var(--f-line));
   border-radius: 8px;
-  background: color-mix(in srgb, #e6a23c 8%, transparent);
+  background: color-mix(in srgb, var(--f-amber) 8%, transparent);
 }
 .studio .chatty-alist {
   margin: 0;
@@ -1944,8 +1946,8 @@
   cursor: pointer;
 }
 .studio .arow-del:hover {
-  color: var(--f-red, #f07178);
-  background: color-mix(in srgb, var(--f-red, #f07178) 12%, transparent);
+  color: var(--f-red);
+  background: color-mix(in srgb, var(--f-red) 12%, transparent);
 }
 .studio .arow-n {
   flex: 0 0 16px;
@@ -2170,7 +2172,7 @@
   border: 1px solid var(--f-line);
   border-radius: 8px;
   background: var(--f-surface);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--shadow);
 }
 .studio .more-item {
   display: block;
@@ -2422,7 +2424,7 @@
   display: grid;
   place-items: center;
   padding: 16px;
-  background: rgba(0, 0, 0, 0.66);
+  background: var(--mask);
   animation: studio-fade 0.15s ease-out;
 }
 @keyframes studio-fade {
@@ -2553,8 +2555,8 @@
   font-size: 12px;
 }
 .studio .deps-bar.alert {
-  border-color: rgba(240, 179, 90, 0.45);
-  background: rgba(240, 179, 90, 0.08);
+  border-color: color-mix(in srgb, var(--f-amber) 45%, transparent);
+  background: color-mix(in srgb, var(--f-amber) 8%, transparent);
 }
 .studio .dep.ok {
   color: var(--f-green);
@@ -2575,7 +2577,7 @@
   display: block;
   padding: 10px 12px;
   border-radius: 8px;
-  background: #101411;
+  background: var(--f-surface-2);
   color: var(--f-text-2);
   font-size: 12px;
   line-height: 1.55;
@@ -2627,7 +2629,7 @@
 }
 .studio .choice.on {
   border-color: var(--f-accent);
-  background: rgba(199, 243, 107, 0.09);
+  background: color-mix(in srgb, var(--f-accent) 9%, transparent);
 }
 .studio .choice.on::after {
   content: '✓';
@@ -2957,7 +2959,7 @@
     z-index: 30;
     width: min(380px, 92%);
     border-left: 1px solid var(--f-line);
-    box-shadow: -12px 0 40px rgba(0, 0, 0, 0.5);
+    box-shadow: var(--shadow);
     transform: translateX(105%);
     transition: transform 0.2s ease;
   }
@@ -3029,18 +3031,18 @@
   position: absolute;
   inset: 0;
   border: 0;
-  background: rgba(0, 0, 0, 0.58);
+  background: var(--mask);
   cursor: pointer;
 }
 .studio .cue-drawer {
   position: relative;
   width: min(558px, 100vw);
   height: 100%;
-  background: var(--f-bg, #12141a);
+  background: var(--f-bg);
   border-left: 1px solid var(--f-line);
   display: flex;
   flex-direction: column;
-  box-shadow: -12px 0 40px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow);
   z-index: 1;
 }
 .studio .cue-drawer-head {
@@ -3060,7 +3062,7 @@
   margin: 0;
   border: 1px solid var(--f-line);
   border-radius: 8px;
-  background: var(--f-elevated, var(--f-surface));
+  background: var(--f-elevated);
   color: var(--f-text);
   font-size: 16px;
   font-weight: 600;
@@ -3068,7 +3070,7 @@
   outline: none;
 }
 .studio .cue-spoken-input:focus {
-  border-color: var(--f-accent, #2d6a4f);
+  border-color: var(--f-accent);
 }
 .studio .cue-drawer-tools {
   display: flex;
@@ -3118,7 +3120,7 @@
   text-align: left;
 }
 .studio .cue-pair-table th {
-  background: color-mix(in srgb, var(--f-surface, #1a1d24) 80%, transparent);
+  background: color-mix(in srgb, var(--f-surface) 80%, transparent);
   font-weight: 600;
 }
 .studio .cue-pair-table .strike {
@@ -3132,7 +3134,7 @@
   border: 1px solid var(--f-line);
   border-radius: 6px;
   padding: 6px 8px;
-  background: var(--f-surface, #12141a);
+  background: var(--f-surface);
   color: inherit;
 }
 .studio .cue-dest-seg {
@@ -3142,7 +3144,7 @@
   margin: 4px 0 8px;
   padding: 3px;
   border-radius: 10px;
-  background: var(--f-elevated, var(--f-surface));
+  background: var(--f-elevated);
   border: 1px solid var(--f-line);
 }
 .studio .cue-dest-seg > button {
@@ -3204,8 +3206,8 @@
   justify-content: center;
 }
 .studio .btn.accent-outline {
-  border: 1px solid var(--f-accent, #2d6a4f);
-  color: var(--f-accent, #2d6a4f);
+  border: 1px solid var(--f-accent);
+  color: var(--f-accent);
   background: transparent;
 }
 .studio .cue-drawer-block {
@@ -3231,13 +3233,13 @@
 .studio .phase-subhead {
   margin: 12px 0 6px;
   padding: 2px 8px;
-  border-left: 3px solid var(--f-accent, #c4fa70);
+  border-left: 3px solid var(--f-accent);
   font-size: 12px;
   font-weight: 700;
   color: var(--f-text-2);
 }
 .studio .foot-status.warn {
-  color: #f59e0b;
+  color: var(--f-amber);
   font-weight: 600;
 }
 .studio .pick-clip-modal {
@@ -3354,7 +3356,7 @@
   cursor: pointer;
 }
 .studio .pick-hit-item:hover {
-  border-color: var(--f-accent, #c4fa70);
+  border-color: var(--f-accent);
 }
 .studio .pick-hit-item em {
   font-style: normal;
@@ -3377,8 +3379,8 @@
   cursor: pointer;
 }
 .studio .sync-mode-item.on {
-  border-color: var(--f-accent, #c4fa70);
-  background: color-mix(in srgb, var(--f-accent, #c4fa70) 8%, var(--f-bg));
+  border-color: var(--f-accent);
+  background: color-mix(in srgb, var(--f-accent) 8%, var(--f-bg));
 }
 .studio .sync-mode-item p {
   margin: 4px 0 0;

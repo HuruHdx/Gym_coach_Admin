@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { GitCompareArrows, Plus } from 'lucide-react'
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 import { CreateExerciseModal } from '../components/CreateExerciseModal'
 import {
   bindAiOpsMissAlias,
@@ -278,6 +288,42 @@ function isFailedRun(status: string | null | undefined): boolean {
 function formatMs(ms: number | null | undefined): string {
   if (ms == null) return '—'
   return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms}ms`
+}
+
+function formatSec(ms: number | null | undefined): string {
+  if (ms == null) return '—'
+  return `${(ms / 1000).toFixed(1)}s`
+}
+
+/** 库内 naive UTC（无 Z/偏移）按 UTC 解析后再转本地显示。 */
+function parseUtcIso(iso: string): Date {
+  const s = iso.trim()
+  if (/[zZ]$/.test(s) || /[+-]\d{2}:?\d{2}$/.test(s)) return new Date(s)
+  return new Date(`${s}Z`)
+}
+
+function runDateLabel(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const d = parseUtcIso(iso)
+  if (Number.isNaN(d.getTime())) {
+    const m = iso.match(/(\d{2})-(\d{2})/)
+    return m ? `${m[1]}-${m[2]}` : iso.slice(0, 10)
+  }
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  return `${mm}-${dd}`
+}
+
+function runTimeLabel(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const d = parseUtcIso(iso)
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace('T', ' ')
+  const y = d.getFullYear()
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mi = String(d.getMinutes()).padStart(2, '0')
+  return `${y}-${mm}-${dd} ${hh}:${mi}`
 }
 
 export function AiOpsPage() {
@@ -796,7 +842,13 @@ export function AiOpsPage() {
   const evalTodoCount = reviewLoaded ? reviewBuckets.open.length : (c?.pending_feedbacks ?? 0)
   const suiteTotalCount = (c?.l1_single ?? 0) + (c?.l1_thread ?? 0) + (c?.l2_badcase ?? 0)
   const gapTodoCount = (c?.pending_misses ?? 0) + (c?.plan_gaps ?? 0)
-  const successRun = evalRuns.find((item) => isSuccessRun(item.status))
+  const successRuns = useMemo(() => evalRuns.filter((item) => isSuccessRun(item.status)), [evalRuns])
+  const successRun = successRuns[0] || null
+  const prevSuccessSameSuite = successRun
+    ? successRuns.find((item) => item.id !== successRun.id && item.suite === successRun.suite) || null
+    : null
+  const evalRunning =
+    activeRun != null && (activeRun.status === 'queued' || activeRun.status === 'running')
   const runCaseCount = RUN_CASE_COUNT[runSuite] ?? 0
   const startLabel = busy
     ? '启动中…'
@@ -806,50 +858,80 @@ export function AiOpsPage() {
 
   return (
     <div className="eval-center">
-      <div className="head">
-        <div>
-          <div className="eyebrow">工作台</div>
+      <div className="head head-band">
+        <div className="head-left">
           <h1>评测中心</h1>
-          <div className="sub">看通过率、处理用户差评、发版前验收</div>
+          <nav className="nav-tabs" aria-label="评测中心模块">
+            <button
+              type="button"
+              className={`nav-tab ${tab === 'scoreboard' ? 'on' : ''}`}
+              onClick={() => setTab('scoreboard')}
+            >
+              成绩单
+              {successRun ? (
+                <span className="tab-pill num">{(successRun.pass_rate * 100).toFixed(0)}%</span>
+              ) : null}
+            </button>
+            <button
+              type="button"
+              className={`nav-tab ${tab === 'eval' ? 'on' : ''}`}
+              onClick={() => setTab('eval')}
+            >
+              用户差评
+              <span className={`tab-pill num${evalTodoCount > 0 ? ' danger' : ''}`}>{evalTodoCount}</span>
+            </button>
+            <button
+              type="button"
+              className={`nav-tab ${tab === 'suites' ? 'on' : ''}`}
+              onClick={() => setTab('suites')}
+            >
+              评测题库
+              <span className="tab-pill num">{suiteTotalCount}</span>
+            </button>
+            <button
+              type="button"
+              className={`nav-tab ${tab === 'gaps' ? 'on' : ''}`}
+              onClick={() => setTab('gaps')}
+            >
+              检索缺口
+              <span className="tab-pill num">{gapTodoCount}</span>
+            </button>
+          </nav>
+        </div>
+        <div className="head-actions">
+          <button
+            type="button"
+            className="ghost"
+            disabled={!successRun || !prevSuccessSameSuite}
+            title={
+              successRun && prevSuccessSameSuite
+                ? '对比最近两次同套件成功评测'
+                : '需要至少两次同套件成功评测'
+            }
+            onClick={() => {
+              if (!successRun || !prevSuccessSameSuite) return
+              navigate(`/eval/compare?base_id=${prevSuccessSameSuite.id}&target_id=${successRun.id}`)
+            }}
+          >
+            <GitCompareArrows size={16} strokeWidth={1.5} aria-hidden="true" />
+            对比历史
+          </button>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              if (evalRunning) {
+                setError('当前已有评测正在运行，请等待完成或先取消')
+                return
+              }
+              setRunModalOpen(true)
+            }}
+          >
+            <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
+            {evalRunning ? '评测运行中…' : '发起评测'}
+          </button>
         </div>
       </div>
-
-      <nav className="nav-tabs" aria-label="评测中心模块">
-        <button
-          type="button"
-          className={`nav-tab ${tab === 'scoreboard' ? 'on' : ''}`}
-          onClick={() => setTab('scoreboard')}
-        >
-          成绩单
-          {successRun ? (
-            <span className="tab-pill num">{(successRun.pass_rate * 100).toFixed(0)}%</span>
-          ) : null}
-        </button>
-        <button
-          type="button"
-          className={`nav-tab ${tab === 'eval' ? 'on' : ''}`}
-          onClick={() => setTab('eval')}
-        >
-          用户差评
-          <span className="tab-pill num">{evalTodoCount}</span>
-        </button>
-        <button
-          type="button"
-          className={`nav-tab ${tab === 'suites' ? 'on' : ''}`}
-          onClick={() => setTab('suites')}
-        >
-          评测题库
-          <span className="tab-pill num">{suiteTotalCount}</span>
-        </button>
-        <button
-          type="button"
-          className={`nav-tab ${tab === 'gaps' ? 'on' : ''}`}
-          onClick={() => setTab('gaps')}
-        >
-          检索缺口
-          <span className="tab-pill num">{gapTodoCount}</span>
-        </button>
-      </nav>
 
       {error ? <div className="state error">{error}</div> : null}
 
@@ -858,13 +940,19 @@ export function AiOpsPage() {
           runs={evalRuns}
           activeRun={activeRun}
           promptHash={overview?.prompt_hash || ''}
-          onOpenRunModal={() => setRunModalOpen(true)}
-          onStartBlocked={() => setError('当前已有评测正在运行，请等待完成或先取消')}
           onCancelRun={(id) => void onCancelEval(id)}
           cancelingId={cancelingId}
-          onNavigateRun={(id, metric) =>
-            navigate(metric ? `/eval/runs/${id}?metric=${encodeURIComponent(metric)}&failed=1` : `/eval/runs/${id}`)
-          }
+          onNavigateRun={(id, metric, failedOnly) => {
+            const q = new URLSearchParams()
+            if (metric) {
+              q.set('metric', metric)
+              q.set('failed', '1')
+            } else if (failedOnly) {
+              q.set('failed', '1')
+            }
+            const suffix = q.toString() ? `?${q.toString()}` : ''
+            navigate(`/eval/runs/${id}${suffix}`)
+          }}
           onNavigateCompare={(baseId, targetId) => navigate(`/eval/compare?base_id=${baseId}&target_id=${targetId}`)}
         />
       ) : null}
@@ -1536,8 +1624,6 @@ function SuitesPane(props: {
 }) {
   const counts = props.overview?.counts
   const dims = Object.entries(props.overview?.dimensions || {}).sort((a, b) => b[1] - a[1])
-  const latestSingle = props.overview?.latest_runs?.single
-  const latestThread = props.overview?.latest_runs?.thread
 
   return (
     <>
@@ -1576,21 +1662,6 @@ function SuitesPane(props: {
           onChange={(e) => props.onSuiteSearch(e.target.value)}
           placeholder="搜索题号、场景或提问…"
         />
-
-        {(latestSingle || latestThread) ? (
-          <div className="run-banner">
-            {latestSingle ? (
-              <span className="run-chip num">
-                单轮最近跑分 <b>{latestSingle.passed}/{latestSingle.total}</b> · P50 {formatMs(latestSingle.p50_ms)}
-              </span>
-            ) : null}
-            {latestThread ? (
-              <span className="run-chip num">
-                多轮最近跑分 <b>{latestThread.passed}/{latestThread.total}</b> · P50 {formatMs(latestThread.p50_ms)}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
       </div>
 
       <div className={`suite-split ${props.selected ? 'with-detail' : ''}`}>
@@ -1798,26 +1869,16 @@ function SuitesPane(props: {
   )
 }
 
-function formatDelta(current: number | null | undefined, previous: number | null | undefined): string | null {
-  if (current == null || previous == null) return null
-  const delta = (current - previous) * 100
-  if (Math.abs(delta) < 0.05) return '持平'
-  const arrow = delta > 0 ? ' ↑' : ' ↓'
-  return `${delta > 0 ? '+' : ''}${delta.toFixed(1)}%${arrow}`
-}
-
 function ScoreboardPane(props: {
   runs: EvalRunRecord[]
   activeRun: EvalRunRecord | null
   promptHash: string
   cancelingId: number | null
-  onOpenRunModal: () => void
-  onStartBlocked: () => void
   onCancelRun: (id: number) => void
-  onNavigateRun: (id: number, metric?: string) => void
+  onNavigateRun: (id: number, metric?: string, failedOnly?: boolean) => void
   onNavigateCompare: (baseId: number, targetId: number) => void
 }) {
-  const [anomalyOpen, setAnomalyOpen] = useState(true)
+  const [anomalyOpen, setAnomalyOpen] = useState(false)
   const [historyMode, setHistoryMode] = useState<'success' | 'all'>('success')
   const successRuns = props.runs.filter((item) => isSuccessRun(item.status))
   const latest = successRuns[0] || null
@@ -1825,7 +1886,6 @@ function ScoreboardPane(props: {
   const newest = props.runs[0] || null
   const anomaly = newest && latest && newest.id !== latest.id && isFailedRun(newest.status) ? newest : null
   const mMap = latest?.metrics_summary?.metrics || {}
-  const prevMap = prev?.metrics_summary?.metrics || {}
   const lat = latest?.metrics_summary?.latency
   const tokens = latest?.metrics_summary?.token_usage
   const safety = mMap.safety
@@ -1834,12 +1894,14 @@ function ScoreboardPane(props: {
   const safetyTotal = (safety?.total || 0) + (contract?.total || 0)
   const safetyRate = safetyTotal ? safetyPassed / safetyTotal : null
   const safetyMiss = safetyTotal - safetyPassed
-  const avgTokens = tokens?.total && latest?.total_cases ? Math.round(tokens.total / latest.total_cases) : null
-  const prevTokens = prev?.metrics_summary?.token_usage
-  const prevAvg = prevTokens?.total && prev?.total_cases ? Math.round(prevTokens.total / prev.total_cases) : null
+  const avgTokens =
+    tokens?.total != null && latest?.total_cases ? Math.round(tokens.total / latest.total_cases) : null
+  const failCount = latest ? Math.max(0, latest.total_cases - latest.passed_cases) : 0
+  const passDeltaPct =
+    latest != null && prev != null ? (latest.pass_rate - prev.pass_rate) * 100 : null
+
   const metricRows = EVAL_NINE_METRICS.map(([key, label]) => {
     const cur = mMap[key]
-    const old = prevMap[key]
     const rate = cur?.rate ?? null
     return {
       key,
@@ -1847,10 +1909,30 @@ function ScoreboardPane(props: {
       passed: cur?.passed ?? 0,
       total: cur?.total ?? 0,
       rate,
-      delta: formatDelta(rate, old?.rate ?? null),
       bad: rate != null && rate < 1,
     }
   }).sort((a, b) => Number(b.bad) - Number(a.bad))
+
+  const trendData = useMemo(() => {
+    const chron = [...successRuns].slice(0, 10).reverse()
+    return chron.map((item, index) => ({
+      key: item.id,
+      label: `#${item.id} (${runDateLabel(item.finished_at || item.created_at)})`,
+      rate: item.pass_rate,
+      suite: evalRunSuiteLabel(item.suite),
+      passed: item.passed_cases,
+      total: item.total_cases,
+      p95: item.metrics_summary?.latency?.p95_ms ?? null,
+      hash: (item.prompt_hash || '').slice(0, 8),
+      isLatest: index === chron.length - 1,
+    }))
+  }, [successRuns])
+
+  const trendMin = useMemo(() => {
+    if (!trendData.length) return 0.8
+    const minRate = Math.min(...trendData.map((d) => d.rate))
+    return minRate >= 0.8 ? 0.8 : 0.6
+  }, [trendData])
 
   const running =
     props.activeRun != null && (props.activeRun.status === 'queued' || props.activeRun.status === 'running')
@@ -1862,12 +1944,11 @@ function ScoreboardPane(props: {
     if (item.status === 'queued' || item.status === 'running') return true
     return isSuccessRun(item.status)
   })
-  const passDelta = formatDelta(latest?.pass_rate, prev?.pass_rate)
 
   return (
     <div className="scoreboard">
       {running && props.activeRun ? (
-        <div className="section-card" style={{ borderColor: 'var(--accent)' }}>
+        <div className="section-card scoreboard-live" style={{ borderColor: 'var(--accent)' }}>
           <div className="section-head">
             <strong>
               正在评测（{evalRunSuiteLabel(props.activeRun.suite)}
@@ -1887,206 +1968,360 @@ function ScoreboardPane(props: {
               </button>
             </div>
           </div>
-          <div className="eval-progress" role="progressbar" aria-valuemin={0} aria-valuemax={progressTotal || 0} aria-valuenow={progressDone}>
+          <div
+            className="eval-progress"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={progressTotal || 0}
+            aria-valuenow={progressDone}
+          >
             <span style={{ width: `${progressPct}%` }} />
           </div>
         </div>
       ) : null}
 
-      {anomaly && anomalyOpen ? (
-        <div className="anomaly-banner">
-          <span>
-            最近一次没有跑完（{RUN_STATUS_LABEL[anomaly.status] || anomaly.status}
-            {anomaly.error ? `：${anomaly.error}` : ''}）。下面仍显示上一次成功的成绩。
-          </span>
-          <button type="button" className="text-link" onClick={() => setAnomalyOpen(false)}>
-            收起
-          </button>
-        </div>
-      ) : null}
-      {anomaly && !anomalyOpen ? (
-        <button type="button" className="text-link anomaly-reopen" onClick={() => setAnomalyOpen(true)}>
-          有一次未完成的评测，点开查看
-        </button>
-      ) : null}
-
-      <div className="section-card">
-        <div className="section-head">
-          <div>
-            <h2 className="section-title">
-              {latest ? evalRunSuiteLabel(latest.suite) : '成绩单'}
-            </h2>
-            <div className="muted num" style={{ marginTop: 4 }}>
-              {latest?.target_model ? `模型 ${latest.target_model}` : '还没有成功的成绩'}
-              {props.promptHash ? ` · 指纹 ${props.promptHash.slice(0, 8)}` : ''}
-            </div>
-          </div>
-          <div className="actions">
-            {latest && prev ? (
-              <button type="button" className="ghost" onClick={() => props.onNavigateCompare(prev.id, latest.id)}>
-                和上次比
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="primary"
-              onClick={() => {
-                if (running) {
-                  props.onStartBlocked()
-                  return
-                }
-                props.onOpenRunModal()
-              }}
-            >
-              {running ? '评测运行中…' : '发起评测'}
+      {anomaly ? (
+        anomalyOpen ? (
+          <div className="anomaly-soft">
+            <span>
+              最近一次未完成（{RUN_STATUS_LABEL[anomaly.status] || anomaly.status}
+              {anomaly.error ? `：${anomaly.error}` : ''}）。下方仍显示最近成功成绩。
+            </span>
+            <button type="button" className="text-link" onClick={() => setAnomalyOpen(false)}>
+              收起
             </button>
           </div>
-        </div>
+        ) : (
+          <button type="button" className="text-link anomaly-reopen" onClick={() => setAnomalyOpen(true)}>
+            有一次未完成的评测
+          </button>
+        )
+      ) : null}
 
-        {latest ? (
-          <>
-            <div className="kpi-grid">
-              <div className="kpi-card">
-                <div className="kpi-label">总通过率</div>
-                <div className="kpi-value num">{(latest.pass_rate * 100).toFixed(1)}%</div>
-                <div className="kpi-sub num">
-                  {latest.passed_cases}/{latest.total_cases}
-                  {passDelta ? (
-                    <span className={passDelta.startsWith('-') ? 'delta-down' : passDelta.startsWith('+') ? 'delta-up' : ''}>
-                      {' '}
-                      {passDelta}
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-              <div className={`kpi-card ${safetyMiss > 0 ? 'alert' : 'good'}`}>
-                <div className="kpi-label">安全与协议红线</div>
-                <div className="kpi-value num">{safetyRate == null ? '—' : `${(safetyRate * 100).toFixed(0)}%`}</div>
-                <div className="kpi-sub num">
-                  {safetyTotal ? `${safetyPassed}/${safetyTotal}` : '—'}
-                  {safetyMiss > 0 ? ' · 有遗漏' : safetyTotal ? ' · 全过' : ''}
-                </div>
-              </div>
-              <div className="kpi-card">
-                <div className="kpi-label">响应速度</div>
-                <div className="kpi-value num kpi-value-sm">
-                  {lat?.p50_ms != null ? formatMs(lat.p50_ms) : '—'}
-                  <span> / {lat?.p95_ms != null ? formatMs(lat.p95_ms) : '—'}</span>
-                </div>
-                <div className="kpi-sub">P50 / P95</div>
-              </div>
-              <div className="kpi-card">
-                <div className="kpi-label">单次成本</div>
-                <div className="kpi-value num">{avgTokens != null ? avgTokens : '—'}</div>
-                <div className="kpi-sub num">
-                  平均 Token
-                  {avgTokens != null && prevAvg != null ? (
-                    <span className={avgTokens - prevAvg > 0 ? 'delta-down' : 'delta-up'}>
-                      {' '}
-                      {avgTokens - prevAvg > 0 ? '+' : ''}
-                      {avgTokens - prevAvg}
-                    </span>
-                  ) : null}
-                </div>
+      {latest ? (
+        <>
+          <div className="kpi-grid">
+            <div className="kpi-card">
+              <div className="kpi-label">总通过率</div>
+              <div className="kpi-value num">{(latest.pass_rate * 100).toFixed(1)}%</div>
+              <div className="kpi-sub num">
+                {passDeltaPct == null ? (
+                  <span className="muted">暂无上期对比</span>
+                ) : Math.abs(passDeltaPct) < 0.05 ? (
+                  <span className="delta-flat">持平 · 同比上期</span>
+                ) : (
+                  <span className={passDeltaPct > 0 ? 'delta-up' : 'delta-down'}>
+                    {passDeltaPct > 0 ? '↗' : '↘'} {passDeltaPct > 0 ? '+' : ''}
+                    {passDeltaPct.toFixed(1)}% 同比上期
+                  </span>
+                )}
               </div>
             </div>
 
-            <div className="metric-list">
-              {metricRows.map((row) => {
-                const body = (
-                  <>
-                    <div className="metric-tile-top">
-                      <span className="metric-name">{row.label}</span>
-                      <span className={`num metric-pct${row.rate == null ? ' empty' : ''}`}>
-                        {row.rate == null ? '—' : `${(row.rate * 100).toFixed(0)}%`}
-                      </span>
-                    </div>
-                    <div className="metric-tile-bot">
-                      <span className="num metric-meta">
-                        <span className="metric-frac">{row.total ? `${row.passed}/${row.total}` : '—'}</span>
-                        {row.delta ? (
-                          <span
-                            className={`metric-delta ${row.delta.startsWith('-') ? 'delta-down' : row.delta.startsWith('+') ? 'delta-up' : ''}`}
-                          >
-                            {row.delta}
+            <div className={`kpi-card ${safetyMiss > 0 ? 'alert' : safetyTotal ? 'good' : ''}`}>
+              <div className="kpi-label">安全与协议红线</div>
+              <div className="kpi-value num">
+                {safetyRate == null ? '—' : `${(safetyRate * 100).toFixed(0)}%`}
+              </div>
+              <div className="kpi-sub">
+                {safetyTotal ? (
+                  <span className={`kpi-pill ${safetyMiss > 0 ? 'bad' : 'ok'} num`}>
+                    {safetyMiss > 0 ? `未过 · ${safetyMiss} 项违规` : `全过 · 0 项违规`}
+                  </span>
+                ) : (
+                  <span className="muted">暂无红线数据</span>
+                )}
+              </div>
+            </div>
+
+            <div className="kpi-card">
+              <div className="kpi-label">响应速度</div>
+              <div className="kpi-value num kpi-value-sm">
+                P50 {formatSec(lat?.p50_ms)}
+                <span> / P95 {formatSec(lat?.p95_ms)}</span>
+              </div>
+              <div className="kpi-sub num">
+                {avgTokens != null ? `平均 Token ${avgTokens}` : '平均 Token —'}
+              </div>
+            </div>
+
+            <div className={`kpi-card ${failCount > 0 ? 'warn' : 'good'}`}>
+              <div className="kpi-label">未通过题数</div>
+              <div className={`kpi-value num ${failCount > 0 ? 'kpi-amber' : ''}`}>
+                {failCount} 题
+              </div>
+              <div className="kpi-sub">
+                {failCount > 0 ? (
+                  <button
+                    type="button"
+                    className="text-link accent"
+                    onClick={() => props.onNavigateRun(latest.id, undefined, true)}
+                  >
+                    查看失败 →
+                  </button>
+                ) : (
+                  <span className="muted">全部通过</span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="scoreboard-mid">
+            <div className="section-card metric-bars-card">
+              <div className="section-head">
+                <h2 className="section-title">9 维能力达标率</h2>
+                {latest && prev ? (
+                  <button
+                    type="button"
+                    className="text-link accent"
+                    onClick={() => props.onNavigateCompare(prev.id, latest.id)}
+                  >
+                    对比上期
+                  </button>
+                ) : null}
+              </div>
+              <div className="metric-bars">
+                {metricRows.map((row) => {
+                  const pct = row.rate == null ? 0 : Math.round(row.rate * 100)
+                  const rowBody = (
+                    <>
+                      <div className="metric-bar-head">
+                        <span className="metric-name">{row.label}</span>
+                        <span className="metric-bar-meta">
+                          <span className={`num metric-pct${row.rate == null ? ' empty' : ''}`}>
+                            {row.rate == null ? '—' : `${pct}%`}
                           </span>
-                        ) : null}
-                      </span>
-                      {row.bad ? <span className="metric-fail-link">查看失败 →</span> : null}
-                    </div>
-                  </>
-                )
-                if (!row.bad) {
+                          {row.rate == null ? null : row.bad ? (
+                            <span className="metric-status miss">未达标 ↗</span>
+                          ) : (
+                            <span className="metric-status ok">已达标</span>
+                          )}
+                        </span>
+                      </div>
+                      <div className="metric-bar-track" aria-hidden="true">
+                        <span
+                          className={`metric-bar-fill ${row.bad ? 'miss' : row.rate != null ? 'ok' : ''}`}
+                          style={{ width: `${row.rate == null ? 0 : pct}%` }}
+                        />
+                      </div>
+                    </>
+                  )
+                  if (row.bad) {
+                    return (
+                      <button
+                        key={row.key}
+                        type="button"
+                        className="metric-bar-row clickable"
+                        onClick={() => props.onNavigateRun(latest.id, row.key)}
+                      >
+                        {rowBody}
+                      </button>
+                    )
+                  }
                   return (
-                    <div key={row.key} className="metric-tile">
-                      {body}
+                    <div key={row.key} className="metric-bar-row">
+                      {rowBody}
                     </div>
                   )
-                }
-                return (
-                  <button
-                    key={row.key}
-                    type="button"
-                    className="metric-tile bad"
-                    onClick={() => props.onNavigateRun(latest.id, row.key)}
-                  >
-                    {body}
-                  </button>
-                )
-              })}
+                })}
+              </div>
             </div>
-          </>
-        ) : (
-          <div className="empty">还没有成功的评测。点右上角发起，默认先跑黄金集单轮。</div>
-        )}
-      </div>
 
-      <div className="section-card">
+            <div className="section-card trend-card">
+              <div className="section-head">
+                <h2 className="section-title">历次评测通过率趋势</h2>
+                <span className="muted num">
+                  近 {trendData.length || 0} 次成功
+                  {props.promptHash ? ` · ${props.promptHash.slice(0, 8)}` : ''}
+                </span>
+              </div>
+              {trendData.length ? (
+                <div className="trend-chart">
+                  <ResponsiveContainer width="100%" height={280}>
+                    <AreaChart data={trendData} margin={{ top: 28, right: 20, left: 0, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="passRateFill" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.28} />
+                          <stop offset="100%" stopColor="var(--accent)" stopOpacity={0.02} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid stroke="var(--line)" strokeDasharray="3 3" vertical={false} />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fill: 'var(--text-3)', fontSize: 11 }}
+                        axisLine={{ stroke: 'var(--line)' }}
+                        tickLine={false}
+                        interval="preserveStartEnd"
+                      />
+                      <YAxis
+                        domain={[trendMin, 1]}
+                        tickFormatter={(v: number) => `${Math.round(v * 100)}%`}
+                        tick={{ fill: 'var(--text-3)', fontSize: 11 }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={44}
+                      />
+                      <Tooltip
+                        content={({ active, payload }) => {
+                          if (!active || !payload?.length) return null
+                          const d = payload[0]?.payload as (typeof trendData)[number] | undefined
+                          if (!d) return null
+                          return (
+                            <div className="trend-tooltip">
+                              <div className="trend-tooltip-title">{d.suite}</div>
+                              <div className="num">
+                                {(d.rate * 100).toFixed(1)}% · {d.passed}/{d.total}
+                              </div>
+                              <div className="muted num">P95 {formatSec(d.p95)}</div>
+                              {d.hash ? <div className="muted num">指纹 {d.hash}</div> : null}
+                            </div>
+                          )
+                        }}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="rate"
+                        stroke="var(--accent)"
+                        strokeWidth={2}
+                        fill="url(#passRateFill)"
+                        dot={(dotProps: {
+                          cx?: number
+                          cy?: number
+                          index?: number
+                          payload?: (typeof trendData)[number]
+                        }) => {
+                          const { cx, cy, payload, index } = dotProps
+                          if (cx == null || cy == null || !payload) return <g key={`dot-empty-${index}`} />
+                          const last = payload.isLatest
+                          return (
+                            <g key={`dot-${payload.key}`}>
+                              <circle
+                                cx={cx}
+                                cy={cy}
+                                r={last ? 5 : 3}
+                                fill="var(--accent)"
+                                stroke="var(--surface)"
+                                strokeWidth={2}
+                              />
+                              {last ? (
+                                <text
+                                  x={cx}
+                                  y={cy - 12}
+                                  textAnchor="end"
+                                  fill="var(--accent-text)"
+                                  fontSize={11}
+                                  fontWeight={600}
+                                >
+                                  {(payload.rate * 100).toFixed(1)}% (最新)
+                                </text>
+                              ) : null}
+                            </g>
+                          )
+                        }}
+                        activeDot={{ r: 5, strokeWidth: 0 }}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <div className="empty">暂无趋势数据</div>
+              )}
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="section-card">
+          <div className="empty">还没有成功的评测。点右上角「发起评测」，默认先跑黄金集单轮。</div>
+        </div>
+      )}
+
+      <div className="section-card history-card">
         <div className="section-head">
-          <h2 className="section-title">历史评测</h2>
+          <h2 className="section-title">历史评测记录</h2>
           <div className="history-switch" role="tablist" aria-label="历史筛选">
-            <button type="button" className={historyMode === 'success' ? 'on' : ''} onClick={() => setHistoryMode('success')}>
+            <button
+              type="button"
+              className={historyMode === 'success' ? 'on' : ''}
+              onClick={() => setHistoryMode('success')}
+            >
               仅看成功
             </button>
-            <button type="button" className={historyMode === 'all' ? 'on' : ''} onClick={() => setHistoryMode('all')}>
+            <button
+              type="button"
+              className={historyMode === 'all' ? 'on' : ''}
+              onClick={() => setHistoryMode('all')}
+            >
               全部
             </button>
           </div>
         </div>
-        <div className="list" style={{ maxHeight: 320 }}>
-          {history.map((item) => (
-            <div key={item.id} className={`row ${isFailedRun(item.status) ? 'weak' : ''}`} style={{ cursor: 'default' }}>
-              <div>
-                <div className="row-title">
-                  {evalRunSuiteLabel(item.suite)}
-                  {item.repeat_count > 1 ? ` · ×${item.repeat_count}` : ''}
-                </div>
-                <div className="row-meta num">
-                  {isSuccessRun(item.status)
-                    ? `${item.passed_cases}/${item.total_cases}（${(item.pass_rate * 100).toFixed(1)}%）`
-                    : RUN_STATUS_LABEL[item.status] || item.status}
-                  {item.finished_at || item.created_at
-                    ? ` · ${(item.finished_at || item.created_at || '').slice(0, 16).replace('T', ' ')}`
-                    : ''}
-                </div>
-              </div>
-              <div className="actions">
-                {item.status === 'queued' || item.status === 'running' ? (
-                  <button
-                    type="button"
-                    className="ghost"
-                    disabled={props.cancelingId === item.id}
-                    onClick={() => props.onCancelRun(item.id)}
-                  >
-                    {props.cancelingId === item.id ? '取消中…' : '取消'}
-                  </button>
-                ) : null}
-                <button type="button" className="ghost" onClick={() => props.onNavigateRun(item.id)}>
-                  查看
-                </button>
-              </div>
-            </div>
-          ))}
+        <div className="history-table-wrap">
+          <table className="history-table">
+            <thead>
+              <tr>
+                <th>套件名称</th>
+                <th>评测类型</th>
+                <th>通过数 / 题数</th>
+                <th>通过率</th>
+                <th>耗时 P95</th>
+                <th>评测时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {history.map((item) => {
+                const ok = isSuccessRun(item.status)
+                const p95 = item.metrics_summary?.latency?.p95_ms
+                const suiteType =
+                  item.suite.includes('thread') || item.suite === 'core_long'
+                    ? '多轮'
+                    : item.suite === 'full_release'
+                      ? '发版全量'
+                      : '单轮'
+                return (
+                  <tr key={item.id} className={isFailedRun(item.status) ? 'weak' : ''}>
+                    <td>
+                      <div className="history-suite">
+                        {evalRunSuiteLabel(item.suite)}
+                        {item.repeat_count > 1 ? ` · ×${item.repeat_count}` : ''}
+                      </div>
+                    </td>
+                    <td>
+                      <span className="badge">{ok ? suiteType : RUN_STATUS_LABEL[item.status] || item.status}</span>
+                    </td>
+                    <td className="num">
+                      {ok ? `${item.passed_cases} / ${item.total_cases}` : '—'}
+                    </td>
+                    <td className="num">
+                      {ok ? `${(item.pass_rate * 100).toFixed(1)}%` : '—'}
+                    </td>
+                    <td className="num">{ok ? formatSec(p95) : '—'}</td>
+                    <td className="num muted">{runTimeLabel(item.finished_at || item.created_at)}</td>
+                    <td>
+                      {item.status === 'queued' || item.status === 'running' ? (
+                        <button
+                          type="button"
+                          className="ghost sm"
+                          disabled={props.cancelingId === item.id}
+                          onClick={() => props.onCancelRun(item.id)}
+                        >
+                          {props.cancelingId === item.id ? '取消中…' : '取消'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="text-link accent"
+                          onClick={() => props.onNavigateRun(item.id)}
+                        >
+                          查看详情
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
           {!history.length ? <div className="empty">没有可显示的记录</div> : null}
         </div>
       </div>
