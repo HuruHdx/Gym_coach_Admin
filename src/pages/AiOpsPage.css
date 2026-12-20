@@ -476,7 +476,8 @@
 
 .eval-center .row {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   gap: 10px;
   width: 100%;
   border: 1px solid var(--line);
@@ -508,11 +509,14 @@
 .eval-center .badge {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   border-radius: 999px;
   background: var(--surface-3);
-  padding: 2px 8px;
+  padding: 3px 9px;
   color: var(--text-2);
   font-size: 11px;
+  line-height: 1.25;
   font-weight: var(--fw-strong);
   white-space: nowrap;
 }
@@ -1686,6 +1690,378 @@
   border-bottom: 1px solid var(--line);
   color: var(--danger);
   font-size: 13px;
+}
+
+/* 评测运行对比：雷达图 + 3×3 指标双条对比 */
+.eval-center .compare-pickers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.eval-center .compare-overview {
+  display: grid;
+  grid-template-columns: minmax(260px, 0.85fr) minmax(380px, 1.45fr);
+  gap: 16px;
+  align-items: center;
+}
+
+@media (max-width: 1020px) {
+  .eval-center .compare-overview {
+    grid-template-columns: 1fr;
+  }
+}
+
+.eval-center .compare-radar-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  padding: 12px 10px 10px;
+}
+
+.eval-center .compare-radar-chart {
+  width: 100%;
+  min-height: 270px;
+}
+
+.eval-center .compare-legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.eval-center .compare-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.eval-center .compare-legend-item .swatch {
+  display: inline-block;
+  width: 14px;
+  height: 0;
+  border-top: 2px solid #94a3b8;
+}
+
+.eval-center .compare-legend-item .swatch.base {
+  border-top-style: dashed;
+}
+
+.eval-center .compare-legend-item .swatch.target {
+  border-top-color: var(--done);
+}
+
+.eval-center .compare-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 720px) {
+  .eval-center .compare-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.eval-center .compare-metric-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  transition: border-color var(--dur-press) var(--ease-out);
+}
+
+.eval-center .compare-metric-card.tone-up {
+  border-color: color-mix(in srgb, var(--done) 45%, var(--line));
+  background: color-mix(in srgb, var(--done-bg) 35%, var(--bg));
+}
+
+.eval-center .compare-metric-card.tone-down {
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--line));
+  background: color-mix(in srgb, var(--danger-bg) 40%, var(--bg));
+}
+
+.eval-center .compare-metric-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.eval-center .compare-metric-name {
+  font-size: 12px;
+  font-weight: var(--fw-strong);
+  color: var(--text-2);
+}
+
+.eval-center .compare-delta {
+  font-size: 11px;
+  font-weight: var(--fw-strong);
+}
+
+.eval-center .compare-delta.tone-up {
+  color: var(--done);
+}
+
+.eval-center .compare-delta.tone-down {
+  color: var(--danger);
+}
+
+.eval-center .compare-delta.tone-flat {
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+.eval-center .compare-metric-vals {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.eval-center .compare-metric-now {
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--text-1);
+}
+
+.eval-center .compare-metric-base {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.eval-center .compare-bar-track {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.eval-center .compare-bar-base {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: inherit;
+}
+
+.eval-center .compare-bar-target {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: rgba(148, 163, 184, 0.65);
+}
+
+.eval-center .compare-bar-target.tone-up {
+  background: var(--done);
+}
+
+.eval-center .compare-bar-target.tone-down {
+  background: var(--danger);
+}
+
+.eval-center .compare-case-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+
+@media (max-width: 900px) {
+  .eval-center .compare-case-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.eval-center .compare-case-link {
+  align-items: center;
+  text-decoration: none;
+  color: inherit;
+  transition: border-color var(--dur-press) var(--ease-out), background var(--dur-press) var(--ease-out);
+}
+
+.eval-center .compare-case-link:hover {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.eval-center .compare-case-title {
+  font-weight: var(--fw-strong);
+  color: var(--text-1);
+  line-height: 1.4;
+}
+
+/* 用户差评：三栏工作台（窄列表 | 独立滚动现场 | 固定分析与操作底栏） */
+.eval-center .review-workbench {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 12px;
+  min-height: 0;
+  height: calc(100vh - 178px);
+}
+
+.eval-center .review-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.9fr);
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+@media (max-width: 1180px) {
+  .eval-center .review-workbench {
+    height: auto;
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+
+  .eval-center .review-split {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+}
+
+@media (max-width: 860px) {
+  .eval-center .review-workbench {
+    grid-template-columns: 1fr;
+  }
+}
+
+.eval-center .review-col {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.eval-center .review-col-scroll {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.eval-center .review-dim-select {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.eval-center .history-fold {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.eval-center .history-toggle {
+  align-self: flex-start;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-sm);
+  background: transparent;
+  padding: 4px 10px;
+  color: var(--text-3);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color var(--dur-press) var(--ease-out), border-color var(--dur-press) var(--ease-out);
+}
+
+.eval-center .history-toggle:hover {
+  color: var(--text-1);
+  border-color: var(--accent);
+}
+
+.eval-center .history-turns {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px dashed var(--line);
+  opacity: 0.85;
+}
+
+.eval-center .review-footer {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.eval-center .review-footer .actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.eval-center .review-footer .ghost.danger {
+  margin-left: auto;
+}
+
+/* 评测题库：新入库消息提醒（阅后即消） */
+.eval-center .tab-dot {
+  position: absolute;
+  top: 10px;
+  right: -8px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+.eval-center .new-case-pill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--line));
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 12px;
+  font-weight: var(--fw-strong);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform var(--dur-press) var(--ease-out), border-color var(--dur-press) var(--ease-out);
+}
+
+.eval-center .new-case-pill:hover {
+  border-color: var(--danger);
+  transform: translateY(-1px);
+}
+
+.eval-center .new-case-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.eval-center .suite-table tbody tr.is-new {
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+
+.eval-center .badge.new-flag {
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 
 @media (hover: hover) and (pointer: fine) {

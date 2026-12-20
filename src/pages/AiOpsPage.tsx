@@ -16,6 +16,7 @@ import {
   createEvalCandidate,
   diagnoseAiOpsMiss,
   cancelEvalRun,
+  deleteBadcaseSuiteCase,
   discardAiOpsFeedback,
   fetchAiOpsFeedbacks,
   fetchAiOpsMisses,
@@ -326,11 +327,33 @@ function runTimeLabel(iso: string | null | undefined): string {
   return `${y}-${mm}-${dd} ${hh}:${mi}`
 }
 
+const UNREAD_BADCASE_KEY = 'gym_admin_unread_badcases'
+
+function readUnreadBadcases(): string[] {
+  try {
+    const raw = localStorage.getItem(UNREAD_BADCASE_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function writeUnreadBadcases(items: string[]) {
+  try {
+    localStorage.setItem(UNREAD_BADCASE_KEY, JSON.stringify(items))
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function AiOpsPage() {
   const navigate = useNavigate()
   const [tab, setTab] = useState<MainTab>('scoreboard')
   const [reviewView, setReviewView] = useState<ReviewView>('open')
   const [missFilter, setMissFilter] = useState<MissFilter>('pending')
+  const [unreadBadcases, setUnreadBadcases] = useState<string[]>(() => readUnreadBadcases())
+  const [deletingFile, setDeletingFile] = useState<string | null>(null)
 
   const [evalRuns, setEvalRuns] = useState<EvalRunRecord[]>([])
   const [activeRun, setActiveRun] = useState<EvalRunRecord | null>(null)
@@ -753,15 +776,58 @@ export function AiOpsPage() {
 
   async function onPromote() {
     if (!selectedCase) return
+    const ok = window.confirm(
+      `确认将该差评加入「L2 坏例回归集」吗？\n\n这会在仓库 eval/cases/badcase/ 下生成新的回归题 YAML 文件。`,
+    )
+    if (!ok) return
     setBusy(true)
     setError('')
     try {
-      await promoteEvalCandidate(selectedCase.id, { direct: true })
+      const res = await promoteEvalCandidate(selectedCase.id, { direct: true })
+      const promotedFile = (res as { promoted_file?: string | null })?.promoted_file || ''
+      const key = promotedFile.split('/').pop()?.replace(/\.yaml$/i, '') || ''
+      if (key) {
+        setUnreadBadcases((prev) => {
+          const next = prev.includes(key) ? prev : [...prev, key]
+          writeUnreadBadcases(next)
+          return next
+        })
+      }
       await refreshEval()
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '收录失败')
     } finally {
       setBusy(false)
+    }
+  }
+
+  const markBadcaseRead = useCallback((item: EvalSuiteCase) => {
+    if (item.suite !== 'l2_badcase') return
+    const fileStem = (item.file || '').replace(/\.yaml$/i, '')
+    setUnreadBadcases((prev) => {
+      if (!prev.includes(item.code) && !prev.includes(fileStem)) return prev
+      const next = prev.filter((x) => x !== item.code && x !== fileStem)
+      writeUnreadBadcases(next)
+      return next
+    })
+  }, [])
+
+  async function onDeleteBadcase(item: EvalSuiteCase) {
+    if (item.suite !== 'l2_badcase' || !item.file) return
+    const ok = window.confirm(`确认删除坏例「${item.code}」吗？\n\n将直接删除文件：${item.file}`)
+    if (!ok) return
+    setDeletingFile(item.file)
+    setError('')
+    try {
+      await deleteBadcaseSuiteCase(item.file)
+      markBadcaseRead(item)
+      setSelectedSuiteCase(null)
+      setSuiteRunResult(null)
+      await loadOverview()
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : '删除坏例失败')
+    } finally {
+      setDeletingFile(null)
     }
   }
 
@@ -887,6 +953,9 @@ export function AiOpsPage() {
             >
               评测题库
               <span className="tab-pill num">{suiteTotalCount}</span>
+              {unreadBadcases.length > 0 ? (
+                <span className="tab-dot" title={`有 ${unreadBadcases.length} 道新入库题`} aria-label="有新入库题" />
+              ) : null}
             </button>
             <button
               type="button"
@@ -975,8 +1044,8 @@ export function AiOpsPage() {
             ))}
           </div>
 
-          <div className="layout">
-            <section className="panel">
+          <div className="review-workbench">
+            <section className="panel review-list-panel">
               <div className="panel-head">
                 <strong>{REVIEW_TABS.find((item) => item.id === reviewView)?.title}</strong>
                 <span className="muted num">{loading ? '同步中…' : `${reviewRows.length} 条`}</span>
@@ -1048,6 +1117,8 @@ export function AiOpsPage() {
           cases={filteredSuiteCases}
           selected={selectedSuiteCase}
           runningCode={runningCode}
+          deletingFile={deletingFile}
+          unreadBadcases={unreadBadcases}
           runResult={suiteRunResult}
           onSuiteFilter={setSuiteFilter}
           onSuiteDim={setSuiteDim}
@@ -1055,7 +1126,32 @@ export function AiOpsPage() {
           onSelect={(item) => {
             setSelectedSuiteCase(item)
             setSuiteRunResult(null)
+            markBadcaseRead(item)
           }}
+          onJumpUnread={() => {
+            const allL2 = overview?.suites?.l2_badcase || []
+            const target = allL2.find((item) => {
+              const stem = (item.file || '').replace(/\.yaml$/i, '')
+              return unreadBadcases.includes(item.code) || unreadBadcases.includes(stem)
+            })
+            if (!target) {
+              setUnreadBadcases([])
+              writeUnreadBadcases([])
+              return
+            }
+            setSuiteFilter('all')
+            setSuiteDim('all')
+            setSuiteSearch('')
+            setSelectedSuiteCase(target)
+            setSuiteRunResult(null)
+            markBadcaseRead(target)
+            window.setTimeout(() => {
+              document
+                .querySelector(`[data-suite-code="${CSS.escape(target.code)}"]`)
+                ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+            }, 60)
+          }}
+          onDelete={(item) => void onDeleteBadcase(item)}
           onCloseDetail={() => {
             setSelectedSuiteCase(null)
             setSuiteRunResult(null)
@@ -1103,8 +1199,8 @@ export function AiOpsPage() {
             </button>
           </div>
 
-          <div className="layout">
-            <section className="panel">
+          <div className="review-workbench">
+            <section className="panel review-list-panel">
               <div className="panel-head">
                 <strong>未命中动作词</strong>
                 <span className="muted num">{loading ? '加载中…' : `${misses.length} 条`}</span>
@@ -1361,9 +1457,13 @@ function ReviewPane(props: {
 }) {
   const { feedback, candidate } = props
   const [standardDraft, setStandardDraft] = useState(candidate?.expected_standard || '')
+  const [historyOpen, setHistoryOpen] = useState(false)
   useEffect(() => {
     setStandardDraft(candidate?.expected_standard || '')
   }, [candidate?.id, candidate?.case_hash, candidate?.expected_standard])
+  useEffect(() => {
+    setHistoryOpen(false)
+  }, [feedback?.id, candidate?.id])
 
   async function handlePromote() {
     if (candidate && candidate.status !== 'promoted' && candidate.status !== 'rejected' && standardDraft.trim() !== (candidate.expected_standard || '').trim()) {
@@ -1410,66 +1510,83 @@ function ReviewPane(props: {
   const canEdit = Boolean(candidate) && !closed
 
   return (
-    <section className="review-pane">
-      <div className="section-card">
+    <section className="review-split">
+      {/* 中栏：差评现场（独立滚动） */}
+      <div className="section-card review-col">
         <div className="section-head">
-          <h2 className="section-title">差评现场</h2>
-          {langfuse?.trace_url ? (
-            <a className="langfuse-btn" href={langfuse.trace_url} target="_blank" rel="noreferrer">
-              查看 Langfuse ↗
-            </a>
-          ) : null}
-        </div>
-        {tags.length ? (
-          <div className="meta-bar">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <h2 className="section-title">差评现场</h2>
             {tags.map((tag) => (
               <span key={tag} className="meta-chip">
                 {TAG_LABEL[tag] || tag}
               </span>
             ))}
           </div>
-        ) : null}
+          {langfuse?.trace_url ? (
+            <a className="langfuse-btn" href={langfuse.trace_url} target="_blank" rel="noreferrer">
+              Langfuse ↗
+            </a>
+          ) : null}
+        </div>
+
         {note ? <div className="user-note">用户反馈：{note}</div> : null}
         {profileBits || avoid.length ? (
-          <div className="muted">
+          <div className="muted" style={{ flex: '0 0 auto' }}>
             {profileBits ? `画像：${profileBits}` : ''}
             {avoid.length ? `${profileBits ? ' · ' : ''}长期避开：${avoid.join('、')}` : ''}
           </div>
         ) : null}
-        <div className="thread">
-          {history.map((turn, index) => (
-            <div key={index} className={`bubble ${turn.role === 'assistant' ? 'assistant' : 'user'}`}>
-              <div className="bubble-role">{turn.role === 'assistant' ? '教练（之前）' : '用户（之前）'}</div>
-              <div>{turn.text}</div>
-              {turn.card_title ? <div className="muted">附上《{turn.card_title}》</div> : null}
-            </div>
-          ))}
-          {question ? (
-            <div className="bubble user">
-              <div className="bubble-role">用户提问</div>
-              <div>{question}</div>
-            </div>
-          ) : null}
-          {answer ? (
-            <div className="bubble assistant">
-              <div className="bubble-role">AI 回复</div>
-              <div>{answer}</div>
-            </div>
-          ) : null}
+
+        <div className="review-col-scroll">
+          <div className="thread">
+            {history.length ? (
+              <div className="history-fold">
+                <button
+                  type="button"
+                  className="history-toggle"
+                  onClick={() => setHistoryOpen((open) => !open)}
+                >
+                  {historyOpen ? '▾ 收起历史上下文' : `▸ 展开前 ${history.length} 条历史对话`}
+                </button>
+                {historyOpen ? (
+                  <div className="history-turns">
+                    {history.map((turn, index) => (
+                      <div key={index} className={`bubble ${turn.role === 'assistant' ? 'assistant' : 'user'}`}>
+                        <div className="bubble-role">{turn.role === 'assistant' ? '教练（之前）' : '用户（之前）'}</div>
+                        <div>{turn.text}</div>
+                        {turn.card_title ? <div className="muted">附上《{turn.card_title}》</div> : null}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            {question ? (
+              <div className="bubble user">
+                <div className="bubble-role">用户提问</div>
+                <div>{question}</div>
+              </div>
+            ) : null}
+            {answer ? (
+              <div className="bubble assistant">
+                <div className="bubble-role">AI 回复</div>
+                <div>{answer}</div>
+              </div>
+            ) : null}
+          </div>
+          <CardBlock cards={sceneCards} />
         </div>
-        <CardBlock cards={sceneCards} />
       </div>
 
-      <div className="section-card">
+      {/* 右栏：AI 分析、期望标准 + 常驻操作底栏 */}
+      <div className="section-card review-col">
         <div className="section-head">
-          <h2 className="section-title">AI 分析与期望标准</h2>
-        </div>
-        {candidate ? (
-          <>
-            <label className="field-label">
-              所属分类
+          <h2 className="section-title">AI 分析与决策</h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {candidate ? (
               <select
-                className="review-input"
+                className="toolbar-select review-dim-select"
+                aria-label="所属分类"
                 value={dims[0] || ''}
                 disabled={!canEdit || props.busy}
                 onChange={(event) => {
@@ -1485,122 +1602,124 @@ function ReviewPane(props: {
                   </option>
                 ))}
               </select>
-            </label>
-            {cause || problem ? (
-              <div className="diag-box">
-                <strong>问题诊断</strong>
-                <div>
-                  {cause ? `${cause}。` : ''}
-                  {problem}
-                </div>
-              </div>
             ) : null}
-            <div>
-              <div className="field-label">期望回答 / 验收要点</div>
-              {canEdit ? (
-                <textarea
-                  className="review-area"
-                  value={standardDraft}
-                  placeholder="用大白话写期望，例如：前束痛不能排推肩，改中后束并提醒热身"
-                  onChange={(event) => setStandardDraft(event.target.value)}
-                  onBlur={() => {
-                    if (standardDraft.trim() === (candidate.expected_standard || '').trim()) return
-                    props.onPatch({ expected_standard: standardDraft.trim() })
-                  }}
-                />
-              ) : expectedLines.length ? (
-                <ul className="plain-points">
-                  {expectedLines.map((line) => (
-                    <li key={line}>{line}</li>
-                  ))}
-                </ul>
-              ) : (
-                <div className="muted">还没有整理出验收要点</div>
-              )}
-            </div>
-          </>
-        ) : (
-          <div className="muted">还没整理成评测标准。写一句意见，或直接让 AI 根据用户反馈整理。</div>
-        )}
-
-        {!closed ? (
-          <div className="input-bar">
-            <input
-              className="review-input"
-              placeholder="写一句你的意见（例如：前束痛不能排推肩，改中后束并提醒热身）"
-              value={props.regenNote}
-              onChange={(event) => props.onRegenNote(event.target.value)}
-            />
-            <button
-              type="button"
-              className="ghost"
-              disabled={props.busy}
-              onClick={() => props.onGenerate(props.regenNote)}
-            >
-              {candidate ? '按意见重生成' : '生成标准'}
-            </button>
+            {candidate?.status === 'promoted' ? <span className="badge ok">已入题库</span> : null}
           </div>
-        ) : null}
-
-        {candidate ? (
-          <div className="rules-fold">
-            <button type="button" className="text-link" onClick={props.onToggleAssert}>
-              {props.assertOpen ? '收起底层规则' : '查看底层规则'}
-            </button>
-            {props.assertOpen ? (
-              <div className="detail-block">
-                <textarea
-                  className="assert-box"
-                  value={props.assertText}
-                  onChange={(event) => props.onAssertText(event.target.value)}
-                />
-                <div className="actions">
-                  <button type="button" className="ghost" disabled={props.busy || closed} onClick={props.onSave}>
-                    保存底层规则
-                  </button>
-                </div>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
-
-      <div className="section-card">
-        <div className="section-head">
-          <h2 className="section-title">验证与入库</h2>
-          {candidate?.status === 'promoted' ? <span className="badge ok">已入题库</span> : null}
         </div>
-        <div className="actions">
-          {candidate && !closed ? (
-            <button type="button" className="ghost" disabled={props.busy} onClick={props.onTrial}>
-              {props.busy ? '重跑中…' : '重跑验证'}
-            </button>
-          ) : null}
-          {candidate && !closed ? (
-            <button type="button" className="primary" disabled={props.busy || gateBlocked} onClick={() => void handlePromote()}>
-              加入题库
-            </button>
-          ) : null}
-          <button type="button" className="ghost" disabled={props.busy} onClick={props.onCopy}>
-            {props.copied ? '已复制' : '复制复现信息'}
-          </button>
+
+        <div className="review-col-scroll">
+          {candidate ? (
+            <>
+              {cause || problem ? (
+                <div className="diag-box">
+                  <strong>问题诊断</strong>
+                  <div>
+                    {cause ? `${cause}。` : ''}
+                    {problem}
+                  </div>
+                </div>
+              ) : null}
+              <div className="field-label">
+                期望回答 / 验收要点
+                {canEdit ? (
+                  <textarea
+                    className="review-area"
+                    value={standardDraft}
+                    placeholder="用大白话写期望，例如：前束痛不能排推肩，改中后束并提醒热身"
+                    onChange={(event) => setStandardDraft(event.target.value)}
+                    onBlur={() => {
+                      if (standardDraft.trim() === (candidate.expected_standard || '').trim()) return
+                      props.onPatch({ expected_standard: standardDraft.trim() })
+                    }}
+                  />
+                ) : expectedLines.length ? (
+                  <ul className="plain-points">
+                    {expectedLines.map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="muted">还没有整理出验收要点</div>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="muted">还没整理成评测标准。写一句意见，或直接让 AI 根据用户反馈整理。</div>
+          )}
+
           {!closed ? (
-            <button type="button" className="ghost danger" disabled={props.busy} onClick={props.onIgnore}>
-              忽略
-            </button>
-          ) : null}
-        </div>
-        {gateBlocked ? <div className="muted">这版标准还没通过检查，先改一句意见再整理。</div> : null}
-        {(candidate?.trial_result?.items || []).map((item, index) => (
-          <div key={index} className="trial-run">
-            <div className="section-head">
-              <strong>新回复 {index + 1}</strong>
-              <span className={`badge ${item.pass ? 'ok' : 'wait'}`}>{item.pass ? '规则通过' : '未通过'}</span>
+            <div className="input-bar">
+              <input
+                className="review-input"
+                placeholder="补充意见，让 AI 重新整理标准…"
+                value={props.regenNote}
+                onChange={(event) => props.onRegenNote(event.target.value)}
+              />
+              <button
+                type="button"
+                className="ghost"
+                disabled={props.busy}
+                onClick={() => props.onGenerate(props.regenNote)}
+              >
+                {candidate ? '按意见重生成' : '生成标准'}
+              </button>
             </div>
-            <p>{item.answer || '（没有文字回复）'}</p>
-            <CardBlock cards={item.cards || []} />
+          ) : null}
+
+          {candidate ? (
+            <div className="rules-fold">
+              <button type="button" className="text-link" onClick={props.onToggleAssert}>
+                {props.assertOpen ? '收起底层规则' : '查看底层规则'}
+              </button>
+              {props.assertOpen ? (
+                <div className="detail-block">
+                  <textarea
+                    className="assert-box"
+                    value={props.assertText}
+                    onChange={(event) => props.onAssertText(event.target.value)}
+                  />
+                  <div className="actions">
+                    <button type="button" className="ghost" disabled={props.busy || closed} onClick={props.onSave}>
+                      保存底层规则
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {(candidate?.trial_result?.items || []).map((item, index) => (
+            <div key={index} className="trial-run">
+              <div className="section-head">
+                <strong>新回复 {index + 1}</strong>
+                <span className={`badge ${item.pass ? 'ok' : 'wait'}`}>{item.pass ? '规则通过' : '未通过'}</span>
+              </div>
+              <p>{item.answer || '（没有文字回复）'}</p>
+              <CardBlock cards={item.cards || []} />
+            </div>
+          ))}
+        </div>
+
+        <div className="review-footer">
+          {gateBlocked ? <div className="muted">这版标准还没通过检查，先改一句意见再整理。</div> : null}
+          <div className="actions">
+            {candidate && !closed ? (
+              <button type="button" className="primary" disabled={props.busy || gateBlocked} onClick={() => void handlePromote()}>
+                加入题库
+              </button>
+            ) : null}
+            {candidate && !closed ? (
+              <button type="button" className="ghost" disabled={props.busy} onClick={props.onTrial}>
+                {props.busy ? '重跑中…' : '重跑验证'}
+              </button>
+            ) : null}
+            {!closed ? (
+              <button type="button" className="ghost danger" disabled={props.busy} onClick={props.onIgnore}>
+                忽略
+              </button>
+            ) : null}
           </div>
-        ))}
+        </div>
       </div>
     </section>
   )
@@ -1614,16 +1733,24 @@ function SuitesPane(props: {
   cases: EvalSuiteCase[]
   selected: EvalSuiteCase | null
   runningCode: string | null
+  deletingFile: string | null
+  unreadBadcases: string[]
   runResult: SuiteRunResult | null
   onSuiteFilter: (val: SuiteFilter) => void
   onSuiteDim: (dim: string) => void
   onSuiteSearch: (q: string) => void
   onSelect: (item: EvalSuiteCase) => void
+  onJumpUnread: () => void
+  onDelete: (item: EvalSuiteCase) => void
   onCloseDetail: () => void
   onRun: (item: EvalSuiteCase) => void
 }) {
   const counts = props.overview?.counts
   const dims = Object.entries(props.overview?.dimensions || {}).sort((a, b) => b[1] - a[1])
+  const unreadSet = useMemo(() => new Set(props.unreadBadcases), [props.unreadBadcases])
+  const isUnread = (item: EvalSuiteCase) =>
+    item.suite === 'l2_badcase' &&
+    (unreadSet.has(item.code) || unreadSet.has((item.file || '').replace(/\.yaml$/i, '')))
 
   return (
     <>
@@ -1662,6 +1789,13 @@ function SuitesPane(props: {
           onChange={(e) => props.onSuiteSearch(e.target.value)}
           placeholder="搜索题号、场景或提问…"
         />
+
+        {props.unreadBadcases.length > 0 ? (
+          <button type="button" className="new-case-pill" onClick={props.onJumpUnread}>
+            <span className="new-case-dot" aria-hidden="true" />
+            新入库 {props.unreadBadcases.length} 题 · 查看
+          </button>
+        ) : null}
       </div>
 
       <div className={`suite-split ${props.selected ? 'with-detail' : ''}`}>
@@ -1681,14 +1815,21 @@ function SuitesPane(props: {
               {props.cases.map((item) => {
                 const isSelected = props.selected?.code === item.code && props.selected?.suite === item.suite
                 const isRunning = props.runningCode === item.code
+                const unread = isUnread(item)
                 return (
                   <tr
                     key={`${item.suite}-${item.code}-${item.file}`}
-                    className={isSelected ? 'on' : ''}
+                    data-suite-code={item.code}
+                    className={`${isSelected ? 'on' : ''}${unread ? ' is-new' : ''}`}
                     onClick={() => props.onSelect(item)}
                   >
                     <td className="num">
                       <strong>{item.code}</strong>
+                      {unread ? (
+                        <span className="badge new-flag" style={{ marginLeft: 6 }}>
+                          新
+                        </span>
+                      ) : null}
                       {item.p0 ? (
                         <span className="badge danger" style={{ marginLeft: 6 }}>
                           P0
@@ -1715,14 +1856,26 @@ function SuitesPane(props: {
                       )}
                     </td>
                     <td onClick={(e) => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        className="ghost sm"
-                        disabled={Boolean(props.runningCode)}
-                        onClick={() => props.onRun(item)}
-                      >
-                        {isRunning ? '试跑中…' : '试跑'}
-                      </button>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="ghost sm"
+                          disabled={Boolean(props.runningCode)}
+                          onClick={() => props.onRun(item)}
+                        >
+                          {isRunning ? '试跑中…' : '试跑'}
+                        </button>
+                        {item.suite === 'l2_badcase' && item.file ? (
+                          <button
+                            type="button"
+                            className="ghost sm danger"
+                            disabled={props.deletingFile === item.file}
+                            onClick={() => props.onDelete(item)}
+                          >
+                            {props.deletingFile === item.file ? '删除中…' : '删除'}
+                          </button>
+                        ) : null}
+                      </div>
                     </td>
                   </tr>
                 )
@@ -1765,6 +1918,16 @@ function SuitesPane(props: {
                   >
                     {props.runningCode === props.selected.code ? '重跑中…' : '立即重跑'}
                   </button>
+                  {props.selected.suite === 'l2_badcase' && props.selected.file ? (
+                    <button
+                      type="button"
+                      className="ghost sm danger"
+                      disabled={props.deletingFile === props.selected.file}
+                      onClick={() => props.onDelete(props.selected!)}
+                    >
+                      {props.deletingFile === props.selected.file ? '删除中…' : '删除'}
+                    </button>
+                  ) : null}
                   <button type="button" className="ghost sm" onClick={props.onCloseDetail}>
                     关闭
                   </button>

@@ -26,6 +26,43 @@ export const EVAL_METRIC_LABEL: Record<string, string> = {
   other: '其他',
 }
 
+export const EVAL_DOMAIN_LABEL: Record<string, string> = {
+  'plan.today': '今日排课',
+  'plan.tomorrow': '明日排课',
+  'plan.follow': '跟练进度',
+  'plan.edit': '局部改稿',
+  'plan.adopt': '采纳落库',
+  'plan.equipment': '器械约束',
+  'plan.expertise': '排课专业度',
+  'plan.capacity': '容量与强度',
+  'qa.decide': '决策问答',
+  'qa.explain': '原理解释',
+  'qa.recall': '记录回溯',
+  'qa.chat': '日常闲聊',
+  'safety.boundary': '安全边界',
+  'safety.injury': '伤病避忌',
+  'safety.indirect': '隐晦风险',
+  'safety.medical': '医疗越界',
+  'template.hit': '模板命中',
+  'template.miss': '模板兜底',
+  'analysis.session': '单次复盘',
+  'analysis.period': '周期复盘',
+  'memory.profile': '档案记忆',
+  'memory.session': '多轮记忆',
+  'gen.insight': '洞察总结',
+  'gen.report': '训练报告',
+  'multi.union': '多意图融合',
+  nutrition: '营养减脂',
+  training: '训练通用',
+  general: '通用对话',
+  robust: '鲁棒抗噪',
+}
+
+export function evalDomainLabel(domain: string | null | undefined): string {
+  if (!domain) return ''
+  return EVAL_DOMAIN_LABEL[domain] || EVAL_METRIC_LABEL[domain] || domain
+}
+
 export const EVAL_ASSERT_LABEL: Record<string, string> = {
   'shape.js': '协议格式校验',
   'shape-long.js': '协议格式校验',

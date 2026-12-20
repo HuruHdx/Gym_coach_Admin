@@ -1,12 +1,14 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ClipboardCheck,
   Dumbbell,
   LayoutDashboard,
   Library,
   LogOut,
-  Search,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings,
   Sparkles,
 } from 'lucide-react'
 import { fetchAdminHealth, type AdminHealth } from '../lib/api'
@@ -18,6 +20,8 @@ import {
   type ThemeKey,
 } from '../lib/theme'
 import './AdminShell.css'
+
+const SIDEBAR_KEY = 'gym_admin_sidebar_collapsed'
 
 const NAV = [
   { to: '/dashboard', label: '工作台', icon: LayoutDashboard },
@@ -31,13 +35,33 @@ export function AdminShell() {
   const navigate = useNavigate()
   const [health, setHealth] = useState<AdminHealth | null>(null)
   const [healthError, setHealthError] = useState('')
-  const [search, setSearch] = useState('')
   const [theme, setTheme] = useState<ThemeKey>(() => readStoredTheme())
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  const [menuOpen, setMenuOpen] = useState(false)
+  const menuRef = useRef<HTMLDivElement | null>(null)
   const username = getUsername() || 'admin'
 
   function onPickTheme(next: ThemeKey) {
     applyTheme(next)
     setTheme(next)
+  }
+
+  function toggleCollapsed() {
+    setCollapsed((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem(SIDEBAR_KEY, next ? '1' : '0')
+      } catch {
+        // ignore storage errors
+      }
+      return next
+    })
   }
 
   useEffect(() => {
@@ -54,26 +78,55 @@ export function AdminShell() {
     }
   }, [])
 
+  useEffect(() => {
+    if (!menuOpen) return
+    function onPointerDown(e: MouseEvent) {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false)
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [menuOpen])
+
   function logout() {
+    setMenuOpen(false)
     clearSession()
     navigate('/login', { replace: true })
   }
 
-  function onSearch(event: FormEvent) {
-    event.preventDefault()
-    const q = search.trim()
-    navigate(q ? `/exercises?q=${encodeURIComponent(q)}` : '/exercises')
-  }
+  const statusText = healthError ? 'health 异常' : health ? '系统正常' : '连接 API…'
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${collapsed ? ' is-collapsed' : ''}`}>
       <aside className="side">
         <div className="brand">
-          <span className="mark" aria-hidden="true">
+          <span className="mark" aria-hidden="true" title="GymCoach Admin">
             <Dumbbell size={16} strokeWidth={1.5} />
           </span>
-          <span className="brand-title">GymCoach Admin</span>
+          {!collapsed ? <span className="brand-title">GymCoach Admin</span> : null}
+          <button
+            type="button"
+            className="side-toggle"
+            onClick={toggleCollapsed}
+            title={collapsed ? '展开侧边栏' : '收起侧边栏'}
+            aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
+          >
+            {collapsed ? (
+              <PanelLeftOpen size={16} strokeWidth={1.5} aria-hidden="true" />
+            ) : (
+              <PanelLeftClose size={16} strokeWidth={1.5} aria-hidden="true" />
+            )}
+          </button>
         </div>
+
         <nav className="nav" aria-label="主导航">
           {NAV.map((item) => {
             const Icon = item.icon
@@ -81,62 +134,87 @@ export function AdminShell() {
               <NavLink
                 key={item.to}
                 to={item.to}
+                title={collapsed ? item.label : undefined}
+                aria-label={item.label}
                 className={({ isActive }) => (isActive ? 'on' : undefined)}
               >
                 <Icon size={18} strokeWidth={1.5} className="nav-ico" aria-hidden="true" />
-                {item.label}
+                {!collapsed ? <span className="nav-label">{item.label}</span> : null}
               </NavLink>
             )
           })}
         </nav>
+
         <div className="side-foot">
-          <div className="theme-picker" role="group" aria-label="主题">
-            <span className="theme-picker-label">主题</span>
-            <div className="theme-dots">
-              {THEME_OPTIONS.map((opt) => (
-                <button
-                  key={opt.key}
-                  type="button"
-                  className={`theme-dot${theme === opt.key ? ' on' : ''}`}
-                  style={{ ['--swatch' as string]: opt.swatch }}
-                  title={opt.label}
-                  aria-label={opt.label}
-                  aria-pressed={theme === opt.key}
-                  onClick={() => onPickTheme(opt.key)}
-                />
-              ))}
-            </div>
-          </div>
-          <div className="side-status">
+          <div className="side-status" title={statusText}>
             {healthError ? (
-              <span className="bad">● health 异常</span>
+              <span className="bad">
+                <span className="status-dot bad" aria-hidden="true" />
+                {!collapsed ? 'health 异常' : null}
+              </span>
             ) : health ? (
               <span className="ok">
                 <span className="pulse-dot" aria-hidden="true" />
-                系统正常
+                {!collapsed ? '系统正常' : null}
               </span>
             ) : (
-              <span>● 连接 API…</span>
+              <span className="pending">
+                <span className="status-dot pending" aria-hidden="true" />
+                {!collapsed ? '连接 API…' : null}
+              </span>
             )}
           </div>
-          <button type="button" className="side-logout" onClick={logout} title="退出登录">
-            <LogOut size={15} strokeWidth={1.5} aria-hidden="true" />
-            <span>{username}</span>
-          </button>
+
+          <div className="side-account" ref={menuRef}>
+            <button
+              type="button"
+              className={`side-account-btn${menuOpen ? ' on' : ''}`}
+              onClick={() => setMenuOpen((prev) => !prev)}
+              title={`${username} · 主题与设置`}
+              aria-expanded={menuOpen}
+              aria-haspopup="menu"
+            >
+              <Settings size={16} strokeWidth={1.5} aria-hidden="true" />
+              {!collapsed ? (
+                <>
+                  <span className="side-account-name">{username}</span>
+                  <span className="side-account-hint">设置</span>
+                </>
+              ) : null}
+            </button>
+
+            {menuOpen ? (
+              <div className="side-popover" role="menu" aria-label="主题与账户设置">
+                <div className="side-popover-head">{username}</div>
+                <div className="side-popover-section">
+                  <span className="theme-picker-label">外观主题</span>
+                  <div className="theme-dots" role="group" aria-label="主题">
+                    {THEME_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        className={`theme-dot${theme === opt.key ? ' on' : ''}`}
+                        style={{ ['--swatch' as string]: opt.swatch }}
+                        title={opt.label}
+                        aria-label={opt.label}
+                        aria-pressed={theme === opt.key}
+                        onClick={() => onPickTheme(opt.key)}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div className="side-popover-sep" />
+                <button type="button" className="side-popover-item danger" role="menuitem" onClick={logout}>
+                  <LogOut size={15} strokeWidth={1.5} aria-hidden="true" />
+                  <span>退出登录</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
         </div>
       </aside>
+
       <section className="workspace">
-        <header className="top">
-          <form className="global-search" onSubmit={onSearch}>
-            <Search size={15} strokeWidth={1.5} className="search-ico" aria-hidden="true" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索动作…"
-              aria-label="搜索动作"
-            />
-          </form>
-        </header>
         <div className="view-host">
           <Outlet />
         </div>

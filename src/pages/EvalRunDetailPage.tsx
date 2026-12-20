@@ -6,7 +6,7 @@ import {
   type EvalRunItemRecord,
   type EvalRunRecord,
 } from '../lib/api'
-import { EVAL_METRIC_LABEL, evalRunSuiteLabel, visibleAssertText } from '../lib/evalLabels'
+import { EVAL_METRIC_LABEL, evalDomainLabel, evalRunSuiteLabel, visibleAssertText } from '../lib/evalLabels'
 import './AiOpsPage.css'
 
 const VERDICT_LABEL: Record<string, string> = {
@@ -20,10 +20,11 @@ export function EvalRunDetailPage() {
   const { id } = useParams<{ id: string }>()
   const [searchParams, setSearchParams] = useSearchParams()
   const metricQuery = searchParams.get('metric') || ''
+  const caseQuery = searchParams.get('case') || ''
   const runId = Number(id || 0)
   const [run, setRun] = useState<EvalRunRecord | null>(null)
   const [items, setItems] = useState<EvalRunItemRecord[]>([])
-  const [selectedCode, setSelectedCode] = useState<string>('')
+  const [selectedCode, setSelectedCode] = useState<string>(caseQuery)
   const [filterMode, setFilterMode] = useState<'all' | 'failed' | 'p0'>(
     searchParams.get('failed') === '1' || metricQuery ? 'failed' : 'all',
   )
@@ -218,7 +219,7 @@ export function EvalRunDetailPage() {
                 <option value="all">全领域</option>
                 {domains.map((d) => (
                   <option key={d} value={d}>
-                    {EVAL_METRIC_LABEL[d] || d}
+                    {evalDomainLabel(d)}
                   </option>
                 ))}
               </select>
@@ -238,7 +239,7 @@ export function EvalRunDetailPage() {
                     {g.title}
                   </div>
                   <div className="row-meta num">
-                    {g.code} · {g.domain} · {g.passCount}/{g.samples.length} 通过
+                    {g.code} · {evalDomainLabel(g.domain)} · {g.passCount}/{g.samples.length} 通过
                   </div>
                 </div>
                 <span className={`badge ${g.allPassed ? 'ok' : 'danger'}`}>{g.allPassed ? '通过' : '失败'}</span>

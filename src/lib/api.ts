@@ -1749,6 +1749,13 @@ export function runEvalSuiteCase(payload: { suite: string; code: string; file?: 
   })
 }
 
+export function deleteBadcaseSuiteCase(file: string) {
+  return request<{ ok: boolean; deleted: string }>(
+    `/api/admin/ai-ops/eval-suites/badcase?file=${encodeURIComponent(file)}`,
+    { method: 'DELETE' },
+  )
+}
+
 export function fetchEvalRuns(limit = 30) {
   return request<{ items: EvalRunRecord[]; total: number }>(`/api/admin/ai-ops/eval-runs?limit=${limit}`)
 }
