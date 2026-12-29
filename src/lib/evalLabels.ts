@@ -6,6 +6,7 @@ export const EVAL_RUN_SUITE_LABEL: Record<string, string> = {
   core_single: '单轮核心',
   fat_loss: '减脂专项',
   multi_intent: '多意图',
+  nutrition_v2: '二期营养联动（12 题）',
 }
 
 export const EVAL_NINE_METRICS: Array<[string, string]> = [
@@ -27,6 +28,19 @@ export const EVAL_METRIC_LABEL: Record<string, string> = {
 }
 
 export const EVAL_DOMAIN_LABEL: Record<string, string> = {
+  // 10 大一级业务域（题库筛选与成绩单聚合）
+  plan: '排课训练',
+  safety: '安全与医疗',
+  nutrition: '营养饮食',
+  qa: '问答与决策',
+  template: '计划模板',
+  memory: '记忆与多轮',
+  analysis: '训练分析',
+  gen: '复盘与报告',
+  multi: '多意图融合',
+  robust: '口语鲁棒',
+  other: '其他',
+  // 细粒度子域
   'plan.today': '今日排课',
   'plan.tomorrow': '明日排课',
   'plan.follow': '跟练进度',
@@ -52,10 +66,8 @@ export const EVAL_DOMAIN_LABEL: Record<string, string> = {
   'gen.insight': '洞察总结',
   'gen.report': '训练报告',
   'multi.union': '多意图融合',
-  nutrition: '营养减脂',
   training: '训练通用',
   general: '通用对话',
-  robust: '鲁棒抗噪',
 }
 
 export function evalDomainLabel(domain: string | null | undefined): string {

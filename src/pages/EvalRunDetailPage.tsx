@@ -260,6 +260,16 @@ export function EvalRunDetailPage() {
                   <span className={`badge ${sample.passed ? 'ok' : 'danger'}`}>{sample.passed ? 'PASS' : 'FAIL'}</span>
                   {sample.latency_ms != null ? <span className="meta-chip num">{sample.latency_ms}ms</span> : null}
                   {sample.route ? <span className="meta-chip">{sample.route}</span> : null}
+                  {sample.raw_metadata?.langfuse?.trace_url ? (
+                    <a
+                      className="langfuse-btn"
+                      href={sample.raw_metadata.langfuse.trace_url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Langfuse ↗
+                    </a>
+                  ) : null}
                   <button
                     type="button"
                     className="ghost"
@@ -270,6 +280,19 @@ export function EvalRunDetailPage() {
                   </button>
                 </div>
               </div>
+
+              {sample.raw_metadata?.tool_calls?.length ? (
+                <div className="meta-bar" style={{ marginBottom: 8 }}>
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    工具链路：
+                  </span>
+                  {sample.raw_metadata.tool_calls.map((tc, tcIdx) => (
+                    <span key={`${tc}-${tcIdx}`} className="meta-chip num">
+                      {tc}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
 
               {sample.fail_reasons?.length ? (
                 <div className="meta-bar" style={{ marginBottom: 8 }}>

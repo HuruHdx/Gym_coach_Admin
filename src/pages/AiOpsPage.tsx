@@ -1,6 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { GitCompareArrows, Plus } from 'lucide-react'
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  CheckCircle2,
+  Clock,
+  GitCompareArrows,
+  Play,
+  Plus,
+  XCircle,
+  Zap,
+} from 'lucide-react'
 import {
   Area,
   AreaChart,
@@ -23,7 +33,6 @@ import {
   fetchAiOpsPlanGaps,
   fetchEvalCandidates,
   fetchEvalOverview,
-  fetchEvalRunDetail,
   fetchEvalRuns,
   fetchExercises,
   patchEvalCandidate,
@@ -49,6 +58,7 @@ import {
 import {
   EVAL_METRIC_LABEL,
   EVAL_NINE_METRICS,
+  evalDomainLabel,
   evalRunSuiteLabel,
   humanizeAssertion,
   visibleAssertText,
@@ -72,6 +82,7 @@ const RUN_CASE_COUNT: Record<string, number> = {
   smoke: 46,
   core_long: 17,
   full_release: 75,
+  nutrition_v2: 12,
 }
 
 const SCOPE_CHOICES = [
@@ -88,10 +99,46 @@ const SCOPE_CHOICES = [
     hint: '专项测长记忆、局部改稿、伤病冲突与确认卡闭环（约 40 秒）',
   },
   {
+    value: 'nutrition_v2',
+    title: '二期营养联动（12 题）',
+    badge: 'B-2 专项',
+    hint: '专项测饮食记账、配餐、忌口硬拦、剩余预算与安全兜底（NU-10~21）',
+  },
+  {
     value: 'full_release',
     title: '发版全量（75 题）',
     badge: '',
     hint: '上线前最终验收：单轮全量 58 题 + 多轮 17 题合并出成绩单（约 2～4 分钟）',
+  },
+] as const
+
+const CONCURRENCY_CHOICES = [
+  { value: 2, title: '2 并发', hint: '稳妥防限流' },
+  { value: 4, title: '4 并发', hint: '推荐均衡' },
+  { value: 6, title: '6 并发', hint: '极速跑批' },
+] as const
+
+const QUICK_START_SUITES = [
+  {
+    value: 'smoke',
+    title: '黄金集单轮',
+    count: '46 题',
+    desc: '改完提示词/路由的日常回归，覆盖核心安全与高频场景',
+    badge: '默认推荐',
+  },
+  {
+    value: 'nutrition_v2',
+    title: '二期营养联动',
+    count: '12 题',
+    desc: '专测饮食记账、配餐、忌口硬拦与极端节食兜底',
+    badge: 'B-2 专项',
+  },
+  {
+    value: 'core_long',
+    title: '多轮对话记忆',
+    count: '17 题',
+    desc: '验证长上下文记忆、局部改稿、伤病冲突与档案确认卡',
+    badge: '多轮专项',
   },
 ] as const
 
@@ -327,6 +374,53 @@ function runTimeLabel(iso: string | null | undefined): string {
   return `${y}-${mm}-${dd} ${hh}:${mi}`
 }
 
+function formatClock(sec: number | null | undefined): string {
+  if (sec == null || !Number.isFinite(sec)) return '00:00'
+  const s = Math.max(0, Math.floor(sec))
+  const m = Math.floor(s / 60)
+  const r = s % 60
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+}
+
+function formatEta(sec: number | null | undefined): string {
+  if (sec == null || !Number.isFinite(sec) || sec <= 0) return ''
+  if (sec < 60) return `约剩 ${Math.round(sec)}s`
+  const m = Math.floor(sec / 60)
+  const r = Math.round(sec % 60)
+  return r > 0 ? `约剩 ${m}m ${r}s` : `约剩 ${m}m`
+}
+
+function liveElapsedSec(run: EvalRunRecord, nowMs: number): number {
+  const iso = run.live?.started_at || run.created_at
+  if (iso) {
+    const startMs = parseUtcIso(iso).getTime()
+    if (!Number.isNaN(startMs)) {
+      return Math.max(0, Math.floor((nowMs - startMs) / 1000))
+    }
+  }
+  return Math.max(0, run.live?.elapsed_sec ?? 0)
+}
+
+function suiteTypeLabel(suite: string): string {
+  if (suite.includes('thread') || suite === 'core_long') return '多轮'
+  if (suite === 'nutrition_v2') return '营养专项'
+  if (suite === 'full_release') return '发版全量'
+  return '单轮'
+}
+
+function gateMeta(verdict: string | null | undefined): { label: string; tone: 'ok' | 'warn' | 'danger' | 'wait' } {
+  if (verdict === 'pass') return { label: '门禁通过', tone: 'ok' }
+  if (verdict === 'warn') return { label: '预警', tone: 'warn' }
+  if (verdict === 'fail') return { label: '未过门禁', tone: 'danger' }
+  return { label: '评测中', tone: 'wait' }
+}
+
+function shortModelName(model: string | null | undefined): string {
+  const s = (model || '').trim()
+  if (!s) return ''
+  return s.includes('/') ? s.split('/').pop() || s : s
+}
+
 const UNREAD_BADCASE_KEY = 'gym_admin_unread_badcases'
 
 function readUnreadBadcases(): string[] {
@@ -356,10 +450,13 @@ export function AiOpsPage() {
   const [deletingFile, setDeletingFile] = useState<string | null>(null)
 
   const [evalRuns, setEvalRuns] = useState<EvalRunRecord[]>([])
-  const [activeRun, setActiveRun] = useState<EvalRunRecord | null>(null)
+  const [selectedRunId, setSelectedRunId] = useState<number | null>(null)
   const [runModalOpen, setRunModalOpen] = useState(false)
   const [runSuite, setRunSuite] = useState('smoke')
   const [runRepeat, setRunRepeat] = useState(1)
+  const [runConcurrency, setRunConcurrency] = useState(4)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const prevLiveIdsRef = useRef<string>('')
 
   const [overview, setOverview] = useState<EvalOverview | null>(null)
   const [feedbacks, setFeedbacks] = useState<AiOpsFeedbackItem[]>([])
@@ -394,13 +491,28 @@ export function AiOpsPage() {
   const [cancelingId, setCancelingId] = useState<number | null>(null)
   const [error, setError] = useState('')
 
+  const activeRuns = useMemo(
+    () =>
+      evalRuns
+        .filter((r) => r.status === 'queued' || r.status === 'running')
+        .sort((a, b) => {
+          const rankA = a.status === 'running' ? 0 : 1
+          const rankB = b.status === 'running' ? 0 : 1
+          if (rankA !== rankB) return rankA - rankB
+          return (a.live?.queue_position || a.id) - (b.live?.queue_position || b.id)
+        }),
+    [evalRuns],
+  )
+  const liveRunKey = useMemo(
+    () => activeRuns.map((r) => `${r.id}:${r.status}`).join(','),
+    [activeRuns],
+  )
+
   const loadOverview = useCallback(async () => {
     try {
       const [ov, runsRes] = await Promise.all([fetchEvalOverview(), fetchEvalRuns(20)])
       setOverview(ov)
       setEvalRuns(runsRes.items)
-      const running = runsRes.items.find((r) => r.status === 'queued' || r.status === 'running') || null
-      setActiveRun(running)
     } catch {
       // ignore transient error
     }
@@ -457,48 +569,43 @@ export function AiOpsPage() {
   }, [loadOverview])
 
   useEffect(() => {
-    if (!activeRun || (activeRun.status !== 'queued' && activeRun.status !== 'running')) return
-    const runId = activeRun.id
+    if (!activeRuns.length) {
+      prevLiveIdsRef.current = ''
+      return
+    }
+    prevLiveIdsRef.current = activeRuns.map((r) => r.id).join(',')
     let stopped = false
     const tick = async () => {
       try {
-        const res = await fetchEvalRunDetail(runId)
+        const res = await fetchEvalRuns(20)
         if (stopped) return
-        const next = res.run
-        setActiveRun((prev) => {
-          if (!prev || prev.id !== next.id) return prev
-          const prevDone = prev.status === 'completed' || prev.status === 'failed' || prev.status === 'canceled'
-          const incomingLive = next.status === 'queued' || next.status === 'running'
-          if (prevDone && incomingLive) return prev
-          return next
-        })
-        setEvalRuns((prev) =>
-          prev.map((r) => {
-            if (r.id !== next.id) return r
-            const localDone = r.status === 'completed' || r.status === 'failed' || r.status === 'canceled'
-            const incomingLive = next.status === 'queued' || next.status === 'running'
-            if (localDone && incomingLive) return r
-            return next
-          }),
+        setEvalRuns(res.items)
+        const stillLiveIds = new Set(
+          res.items.filter((r) => r.status === 'queued' || r.status === 'running').map((r) => r.id),
         )
-        if (next.status === 'completed' || next.status === 'failed' || next.status === 'canceled') {
-          stopped = true
-          window.clearInterval(timer)
+        const prevIds = prevLiveIdsRef.current ? prevLiveIdsRef.current.split(',').map(Number) : []
+        const anyFinished = prevIds.some((id) => !stillLiveIds.has(id))
+        prevLiveIdsRef.current = Array.from(stillLiveIds).join(',')
+        if (anyFinished) {
           void loadOverview()
         }
       } catch {
-        // 鉴权或瞬时失败留到下一拍再拉，避免进度条停在 0%
+        // 瞬时失败留到下一拍刷新
       }
     }
-    const timer = window.setInterval(() => {
+    const pollTimer = window.setInterval(() => {
       void tick()
     }, 1500)
+    const clockTimer = window.setInterval(() => {
+      setNowMs(Date.now())
+    }, 1000)
     void tick()
     return () => {
       stopped = true
-      window.clearInterval(timer)
+      window.clearInterval(pollTimer)
+      window.clearInterval(clockTimer)
     }
-  }, [activeRun?.id, activeRun?.status, loadOverview])
+  }, [activeRuns.length, liveRunKey, loadOverview])
 
   useEffect(() => {
     if (tab === 'eval') void loadReview()
@@ -539,12 +646,22 @@ export function AiOpsPage() {
   const filteredSuiteCases = useMemo(() => {
     const q = suiteSearch.trim().toLowerCase()
     return allSuiteCases.filter((item) => {
-      if (suiteDim !== 'all' && !item.dims.includes(suiteDim)) return false
+      if (suiteDim !== 'all') {
+        const hit =
+          suiteDim === 'other'
+            ? item.dims.length === 0 || item.dims.includes('other')
+            : item.dims.includes(suiteDim)
+        if (!hit) return false
+      }
       if (!q) return true
+      const domainText = evalDomainLabel(item.domain || item.dims[0] || '').toLowerCase()
       return (
         item.code.toLowerCase().includes(q) ||
         (item.title || item.description).toLowerCase().includes(q) ||
-        item.question.toLowerCase().includes(q)
+        item.question.toLowerCase().includes(q) ||
+        domainText.includes(q) ||
+        (item.domain || '').toLowerCase().includes(q) ||
+        item.tags.some((t) => t.toLowerCase().includes(q))
       )
     })
   }, [allSuiteCases, suiteDim, suiteSearch])
@@ -722,7 +839,6 @@ export function AiOpsPage() {
     setError('')
     try {
       const updated = await cancelEvalRun(runId)
-      setActiveRun(updated.status === 'queued' || updated.status === 'running' ? updated : null)
       setEvalRuns((prev) => prev.map((r) => (r.id === updated.id ? updated : r)))
       await loadOverview()
     } catch (err: unknown) {
@@ -732,23 +848,32 @@ export function AiOpsPage() {
     }
   }
 
-  async function onStartBatchEval() {
+  async function launchEvalRun(opts: { suite: string; repeatCount: number; concurrency: number }) {
     setBusy(true)
     setError('')
     try {
       const created = await startEvalRun({
-        suite: runSuite,
+        suite: opts.suite,
         tier_filter: null,
-        repeat_count: runRepeat,
+        repeat_count: opts.repeatCount,
+        concurrency: opts.concurrency,
       })
-      setActiveRun(created)
-      setEvalRuns((prev) => [created, ...prev])
+      setEvalRuns((prev) => [created, ...prev.filter((r) => r.id !== created.id)])
+      setNowMs(Date.now())
       setRunModalOpen(false)
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '发起批量评测失败')
     } finally {
       setBusy(false)
     }
+  }
+
+  async function onStartBatchEval() {
+    await launchEvalRun({ suite: runSuite, repeatCount: runRepeat, concurrency: runConcurrency })
+  }
+
+  async function onQuickStartSuite(suite: string) {
+    await launchEvalRun({ suite, repeatCount: 1, concurrency: 4 })
   }
 
   async function onSaveAssertions() {
@@ -913,14 +1038,15 @@ export function AiOpsPage() {
   const prevSuccessSameSuite = successRun
     ? successRuns.find((item) => item.id !== successRun.id && item.suite === successRun.suite) || null
     : null
-  const evalRunning =
-    activeRun != null && (activeRun.status === 'queued' || activeRun.status === 'running')
+  const runningSlotCount = activeRuns.filter((r) => r.status === 'running').length
   const runCaseCount = RUN_CASE_COUNT[runSuite] ?? 0
   const startLabel = busy
     ? '启动中…'
-    : runRepeat > 1
-      ? `开始评测（${runCaseCount} 题 × ${runRepeat} 轮）`
-      : `开始评测（${runCaseCount} 题）`
+    : runningSlotCount >= 2
+      ? `加入排队（${runCaseCount} 题${runRepeat > 1 ? ` × ${runRepeat}` : ''}）`
+      : runRepeat > 1
+        ? `开始评测（${runCaseCount} 题 × ${runRepeat} 轮）`
+        : `开始评测（${runCaseCount} 题 · ${runConcurrency} 并发）`
 
   return (
     <div className="eval-center">
@@ -989,15 +1115,13 @@ export function AiOpsPage() {
             type="button"
             className="primary"
             onClick={() => {
-              if (evalRunning) {
-                setError('当前已有评测正在运行，请等待完成或先取消')
-                return
-              }
+              setError('')
               setRunModalOpen(true)
             }}
           >
             <Plus size={16} strokeWidth={1.5} aria-hidden="true" />
-            {evalRunning ? '评测运行中…' : '发起评测'}
+            发起评测
+            {activeRuns.length > 0 ? <span className="btn-live-pill num">{activeRuns.length}</span> : null}
           </button>
         </div>
       </div>
@@ -1007,16 +1131,23 @@ export function AiOpsPage() {
       {tab === 'scoreboard' ? (
         <ScoreboardPane
           runs={evalRuns}
-          activeRun={activeRun}
-          promptHash={overview?.prompt_hash || ''}
+          activeRuns={activeRuns}
+          nowMs={nowMs}
+          busy={busy}
+          selectedRunId={selectedRunId}
+          onSelectRun={(id) => setSelectedRunId(id)}
+          onQuickStart={(suite) => void onQuickStartSuite(suite)}
           onCancelRun={(id) => void onCancelEval(id)}
           cancelingId={cancelingId}
-          onNavigateRun={(id, metric, failedOnly) => {
+          onNavigateRun={(id, opts) => {
             const q = new URLSearchParams()
-            if (metric) {
-              q.set('metric', metric)
+            if (opts?.caseCode) {
+              q.set('case', opts.caseCode)
               q.set('failed', '1')
-            } else if (failedOnly) {
+            } else if (opts?.metric) {
+              q.set('metric', opts.metric)
+              q.set('failed', '1')
+            } else if (opts?.failedOnly) {
               q.set('failed', '1')
             }
             const suffix = q.toString() ? `?${q.toString()}` : ''
@@ -1385,6 +1516,27 @@ export function AiOpsPage() {
                 </div>
               </div>
               <div>
+                <div className="eval-block-label">题目并发度（单套件同时执行题数）</div>
+                <div className="concurrency-seg" role="radiogroup" aria-label="题目并发度">
+                  {CONCURRENCY_CHOICES.map((choice) => {
+                    const on = runConcurrency === choice.value
+                    return (
+                      <button
+                        key={choice.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={on}
+                        className={on ? 'on' : ''}
+                        onClick={() => setRunConcurrency(choice.value)}
+                      >
+                        <strong>{choice.title}</strong>
+                        <span>{choice.hint}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+              <div>
                 <div className="eval-block-label">执行次数</div>
                 <div className="repeat-seg" role="radiogroup" aria-label="执行次数">
                   {[
@@ -1408,6 +1560,17 @@ export function AiOpsPage() {
                 </div>
                 {runRepeat === 3 ? <p className="repeat-hint">耗时与 Token 消耗为单次的 3 倍</p> : null}
               </div>
+              {runningSlotCount >= 2 ? (
+                <div className="eval-queue-notice">
+                  <Clock size={14} strokeWidth={1.75} aria-hidden="true" />
+                  <span>当前已有 {runningSlotCount} 个评测并行运行中，本次提交将自动进入队列，空出槽位后立即开跑。</span>
+                </div>
+              ) : activeRuns.length === 1 ? (
+                <div className="eval-queue-notice ok">
+                  <Zap size={14} strokeWidth={1.75} aria-hidden="true" />
+                  <span>当前还有 1 个并行槽位空闲，本次提交可与运行中的评测同时开跑。</span>
+                </div>
+              ) : null}
               <div className="actions eval-run-actions">
                 <button type="button" className="ghost" onClick={() => setRunModalOpen(false)}>
                   取消
@@ -1773,12 +1936,12 @@ function SuitesPane(props: {
           className="toolbar-select"
           value={props.suiteDim}
           onChange={(e) => props.onSuiteDim(e.target.value)}
-          aria-label="考察维度"
+          aria-label="业务分类"
         >
-          <option value="all">全部维度</option>
+          <option value="all">全部分类</option>
           {dims.map(([dim, n]) => (
             <option key={dim} value={dim}>
-              {DIM_LABEL[dim] || dim}（{n}）
+              {evalDomainLabel(dim) || DIM_LABEL[dim] || dim}（{n}）
             </option>
           ))}
         </select>
@@ -1844,7 +2007,9 @@ function SuitesPane(props: {
                       <div className="case-q">{item.question}</div>
                     </td>
                     <td>
-                      {item.dims.map((d) => DIM_LABEL[d] || d).join(' / ') || '综合'}
+                      {item.domain
+                        ? evalDomainLabel(item.domain)
+                        : item.dims.map((d) => evalDomainLabel(d) || DIM_LABEL[d] || d).join(' / ') || '综合'}
                     </td>
                     <td className="num">
                       {item.last_run ? (
@@ -2034,23 +2199,52 @@ function SuitesPane(props: {
 
 function ScoreboardPane(props: {
   runs: EvalRunRecord[]
-  activeRun: EvalRunRecord | null
-  promptHash: string
+  activeRuns: EvalRunRecord[]
+  nowMs: number
+  busy: boolean
+  selectedRunId: number | null
   cancelingId: number | null
+  onSelectRun: (id: number | null) => void
+  onQuickStart: (suite: string) => void
   onCancelRun: (id: number) => void
-  onNavigateRun: (id: number, metric?: string, failedOnly?: boolean) => void
+  onNavigateRun: (id: number, opts?: { metric?: string; failedOnly?: boolean; caseCode?: string }) => void
   onNavigateCompare: (baseId: number, targetId: number) => void
 }) {
   const [anomalyOpen, setAnomalyOpen] = useState(false)
   const [historyMode, setHistoryMode] = useState<'success' | 'all'>('success')
-  const successRuns = props.runs.filter((item) => isSuccessRun(item.status))
-  const latest = successRuns[0] || null
-  const prev = latest ? successRuns.find((item) => item.id !== latest.id && item.suite === latest.suite) || null : null
+
+  const successRuns = useMemo(() => props.runs.filter((item) => isSuccessRun(item.status)), [props.runs])
+  const latestSuccess = successRuns[0] || null
+  const displayedRun = useMemo(() => {
+    if (props.selectedRunId != null) {
+      const picked = successRuns.find((r) => r.id === props.selectedRunId)
+      if (picked) return picked
+    }
+    return latestSuccess
+  }, [props.selectedRunId, successRuns, latestSuccess])
+
+  const isViewingHistory = Boolean(displayedRun && latestSuccess && displayedRun.id !== latestSuccess.id)
+  const sameSuiteSuccessRuns = useMemo(() => {
+    if (!displayedRun) return []
+    return successRuns.filter((item) => item.suite === displayedRun.suite)
+  }, [displayedRun, successRuns])
+  const prevSameSuite = useMemo(() => {
+    if (!displayedRun) return null
+    const idx = sameSuiteSuccessRuns.findIndex((item) => item.id === displayedRun.id)
+    if (idx >= 0 && idx + 1 < sameSuiteSuccessRuns.length) {
+      return sameSuiteSuccessRuns[idx + 1]
+    }
+    return null
+  }, [displayedRun, sameSuiteSuccessRuns])
+
   const newest = props.runs[0] || null
-  const anomaly = newest && latest && newest.id !== latest.id && isFailedRun(newest.status) ? newest : null
-  const mMap = latest?.metrics_summary?.metrics || {}
-  const lat = latest?.metrics_summary?.latency
-  const tokens = latest?.metrics_summary?.token_usage
+  const anomaly =
+    newest && latestSuccess && newest.id !== latestSuccess.id && isFailedRun(newest.status) ? newest : null
+
+  const mMap = displayedRun?.metrics_summary?.metrics || {}
+  const lat = displayedRun?.metrics_summary?.latency
+  const tokens = displayedRun?.metrics_summary?.token_usage
+  const failedCases = displayedRun?.metrics_summary?.failed_cases || []
   const safety = mMap.safety
   const contract = mMap.contract
   const safetyPassed = (safety?.passed || 0) + (contract?.passed || 0)
@@ -2058,27 +2252,56 @@ function ScoreboardPane(props: {
   const safetyRate = safetyTotal ? safetyPassed / safetyTotal : null
   const safetyMiss = safetyTotal - safetyPassed
   const avgTokens =
-    tokens?.total != null && latest?.total_cases ? Math.round(tokens.total / latest.total_cases) : null
-  const failCount = latest ? Math.max(0, latest.total_cases - latest.passed_cases) : 0
+    tokens?.total != null && displayedRun?.total_cases
+      ? Math.round(tokens.total / displayedRun.total_cases)
+      : null
+  const failCount = displayedRun ? Math.max(0, displayedRun.total_cases - displayedRun.passed_cases) : 0
   const passDeltaPct =
-    latest != null && prev != null ? (latest.pass_rate - prev.pass_rate) * 100 : null
+    displayedRun != null && prevSameSuite != null
+      ? (displayedRun.pass_rate - prevSameSuite.pass_rate) * 100
+      : null
 
-  const metricRows = EVAL_NINE_METRICS.map(([key, label]) => {
-    const cur = mMap[key]
-    const rate = cur?.rate ?? null
-    return {
-      key,
-      label,
-      passed: cur?.passed ?? 0,
-      total: cur?.total ?? 0,
-      rate,
-      bad: rate != null && rate < 1,
-    }
-  }).sort((a, b) => Number(b.bad) - Number(a.bad))
+  const { coveredMetrics, uncoveredMetrics } = useMemo(() => {
+    const all = EVAL_NINE_METRICS.map(([key, label]) => {
+      const cur = mMap[key]
+      const rate = cur?.rate ?? null
+      return {
+        key,
+        label,
+        passed: cur?.passed ?? 0,
+        total: cur?.total ?? 0,
+        rate,
+        bad: rate != null && rate < 1,
+      }
+    })
+    const covered = all
+      .filter((row) => row.rate != null)
+      .sort((a, b) => {
+        if (a.bad !== b.bad) return Number(b.bad) - Number(a.bad)
+        return (a.rate ?? 1) - (b.rate ?? 1)
+      })
+    const uncovered = all.filter((row) => row.rate == null)
+    return { coveredMetrics: covered, uncoveredMetrics: uncovered }
+  }, [mMap])
+
+  const domainSummaryRows = useMemo(() => {
+    if (!displayedRun) return []
+    const groups = displayedRun.metrics_summary?.domain_groups
+    const raw = groups && Object.keys(groups).length ? groups : displayedRun.metrics_summary?.domains || {}
+    return Object.entries(raw)
+      .map(([key, val]) => ({
+        key,
+        label: evalDomainLabel(key),
+        passed: val.passed,
+        total: val.total,
+        rate: val.rate ?? (val.total ? val.passed / val.total : 0),
+      }))
+      .sort((a, b) => a.rate - b.rate || b.total - a.total)
+  }, [displayedRun])
 
   const trendData = useMemo(() => {
-    const chron = [...successRuns].slice(0, 10).reverse()
-    return chron.map((item, index) => ({
+    const chron = [...sameSuiteSuccessRuns].slice(0, 10).reverse()
+    return chron.map((item) => ({
       key: item.id,
       label: `#${item.id} (${runDateLabel(item.finished_at || item.created_at)})`,
       rate: item.pass_rate,
@@ -2087,58 +2310,179 @@ function ScoreboardPane(props: {
       total: item.total_cases,
       p95: item.metrics_summary?.latency?.p95_ms ?? null,
       hash: (item.prompt_hash || '').slice(0, 8),
-      isLatest: index === chron.length - 1,
+      isSelected: displayedRun != null && item.id === displayedRun.id,
     }))
-  }, [successRuns])
+  }, [sameSuiteSuccessRuns, displayedRun])
 
   const trendMin = useMemo(() => {
     if (!trendData.length) return 0.8
     const minRate = Math.min(...trendData.map((d) => d.rate))
-    return minRate >= 0.8 ? 0.8 : 0.6
+    return minRate >= 0.8 ? 0.8 : minRate >= 0.6 ? 0.6 : 0.4
   }, [trendData])
 
-  const running =
-    props.activeRun != null && (props.activeRun.status === 'queued' || props.activeRun.status === 'running')
-  const progressTotal = Math.max(props.activeRun?.total_cases || 0, props.activeRun?.done_cases || 0)
-  const progressDone = props.activeRun?.done_cases || 0
-  const progressPct = progressTotal > 0 ? Math.min(100, Math.round((progressDone / progressTotal) * 100)) : 0
+  const runningCount = props.activeRuns.filter((r) => r.status === 'running').length
+  const queuedCount = props.activeRuns.filter((r) => r.status === 'queued').length
+
   const history = props.runs.filter((item) => {
     if (historyMode === 'all') return true
     if (item.status === 'queued' || item.status === 'running') return true
     return isSuccessRun(item.status)
   })
 
+  const displayedGate = displayedRun ? gateMeta(displayedRun.gate_verdict) : null
+
   return (
     <div className="scoreboard">
-      {running && props.activeRun ? (
-        <div className="section-card scoreboard-live" style={{ borderColor: 'var(--accent)' }}>
-          <div className="section-head">
-            <strong>
-              正在评测（{evalRunSuiteLabel(props.activeRun.suite)}
-              {props.activeRun.repeat_count > 1 ? ` · ×${props.activeRun.repeat_count}` : ''}）
-            </strong>
-            <div className="actions">
-              <span className="badge wait num">
-                已完成 {progressDone} / {props.activeRun.total_cases > 0 ? props.activeRun.total_cases : '—'} 题
+      {/* 1. 多任务并发运行队列遥测面板 */}
+      {props.activeRuns.length > 0 ? (
+        <div className="section-card live-queue-card">
+          <div className="live-queue-head">
+            <div className="live-queue-title">
+              <span className="pulse-dot running" aria-hidden="true" />
+              <strong>运行队列</strong>
+              <span className="live-queue-counts num">
+                {runningCount > 0 ? `${runningCount} 运行中` : ''}
+                {runningCount > 0 && queuedCount > 0 ? ' · ' : ''}
+                {queuedCount > 0 ? `${queuedCount} 排队中` : ''}
               </span>
-              <button
-                type="button"
-                className="ghost"
-                disabled={props.cancelingId === props.activeRun.id}
-                onClick={() => props.onCancelRun(props.activeRun!.id)}
-              >
-                {props.cancelingId === props.activeRun.id ? '取消中…' : '取消评测'}
-              </button>
             </div>
+            <span className="muted">最多 2 路并行 · 超出自动排队</span>
           </div>
-          <div
-            className="eval-progress"
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={progressTotal || 0}
-            aria-valuenow={progressDone}
-          >
-            <span style={{ width: `${progressPct}%` }} />
+
+          <div className="live-run-list">
+            {props.activeRuns.map((run) => {
+              const isQueued = run.status === 'queued'
+              const live = run.live
+              const done = run.done_cases || 0
+              const passed = run.passed_cases || 0
+              const failed = live?.failed_cases ?? Math.max(0, done - passed)
+              const total = Math.max(run.total_cases || 0, done)
+              const passPct = total > 0 ? Math.min(100, (passed / total) * 100) : 0
+              const failPct = total > 0 ? Math.min(100 - passPct, (failed / total) * 100) : 0
+              const elapsed = liveElapsedSec(run, props.nowMs)
+              const etaText = !isQueued ? formatEta(live?.eta_sec) : ''
+              const concurrency = live?.concurrency || 4
+              const phase = live?.phase || (isQueued ? 'queued' : done > 0 ? 'running' : 'booting')
+              const stageLabel = isQueued
+                ? `排队第 ${live?.queue_position || 1} 位`
+                : phase === 'ingesting'
+                  ? '汇总入库…'
+                  : phase === 'booting' && done === 0
+                    ? `启动引擎 · ${concurrency} 并发`
+                    : live?.total_parts && live.total_parts > 1
+                      ? `第 ${live.current_part}/${live.total_parts} 段 · ${concurrency} 并发`
+                      : `评测中 · ${concurrency} 并发`
+              const recentItems = live?.recent_items || []
+              const latestItem = recentItems.length ? recentItems[recentItems.length - 1] : null
+              const dotCap = Math.min(total || recentItems.length, 80)
+              const visibleItems =
+                recentItems.length > dotCap ? recentItems.slice(recentItems.length - dotCap) : recentItems
+              const pendingDots = Math.max(0, dotCap - visibleItems.length)
+
+              return (
+                <div
+                  key={run.id}
+                  className={`live-run-item ${isQueued ? 'is-queued' : 'is-running'}`}
+                >
+                  <div className="live-run-top">
+                    <div className="live-run-info">
+                      <span className={`pulse-dot ${isQueued ? 'queued' : 'running'}`} aria-hidden="true" />
+                      <strong className="live-run-name">{evalRunSuiteLabel(run.suite)}</strong>
+                      <span className="live-run-id num">#{run.id}</span>
+                      {run.repeat_count > 1 ? <span className="meta-chip num">×{run.repeat_count}</span> : null}
+                      <span className={`live-stage-pill ${isQueued ? 'queued' : 'running'}`}>{stageLabel}</span>
+                    </div>
+
+                    <div className="live-run-right">
+                      {!isQueued ? (
+                        <div className="live-counters num">
+                          <span className="cnt-pass" title="已通过">
+                            ✓ {passed}
+                          </span>
+                          {failed > 0 ? (
+                            <span className="cnt-fail" title="未通过">
+                              ✕ {failed}
+                            </span>
+                          ) : null}
+                          <span className="cnt-total">
+                            {done} / {total > 0 ? total : '—'}
+                          </span>
+                        </div>
+                      ) : null}
+                      <span className="live-clock num">
+                        <Clock size={12} strokeWidth={1.75} aria-hidden="true" />
+                        {formatClock(elapsed)}
+                        {etaText ? <em> · {etaText}</em> : null}
+                      </span>
+                      <button
+                        type="button"
+                        className="ghost sm"
+                        disabled={props.cancelingId === run.id}
+                        onClick={() => props.onCancelRun(run.id)}
+                      >
+                        {props.cancelingId === run.id ? '取消中…' : '取消'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Braintrust 风格三色分段进度条 */}
+                  <div
+                    className={`live-seg-track ${!isQueued && done === 0 ? 'indeterminate' : ''} ${isQueued ? 'queued' : ''}`}
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={total || 0}
+                    aria-valuenow={done}
+                  >
+                    {!isQueued && done > 0 ? (
+                      <>
+                        <span className="live-seg-pass" style={{ width: `${passPct}%` }} />
+                        <span className="live-seg-fail" style={{ width: `${failPct}%` }} />
+                      </>
+                    ) : null}
+                  </div>
+
+                  {/* 题珠矩阵 + 实时播报 */}
+                  {!isQueued ? (
+                    <div className="live-telemetry-foot">
+                      {dotCap > 0 ? (
+                        <div className="live-dot-matrix" aria-label="单题执行状态">
+                          {visibleItems.map((it, idx) => (
+                            <span
+                              key={`${it.code}-${idx}`}
+                              className={`live-case-dot ${it.passed ? 'pass' : 'fail'}`}
+                              title={`${it.code}${it.title ? ` ${it.title}` : ''} · ${it.passed ? '通过' : '未通过'}${it.latency_ms != null ? ` · ${formatSec(it.latency_ms)}` : ''}`}
+                            />
+                          ))}
+                          {Array.from({ length: pendingDots }).map((_, idx) => (
+                            <span key={`p-${idx}`} className="live-case-dot pending" />
+                          ))}
+                        </div>
+                      ) : null}
+                      <div className="live-ticker">
+                        {latestItem ? (
+                          <>
+                            <span className={latestItem.passed ? 'ticker-ok' : 'ticker-fail'}>
+                              {latestItem.passed ? '✓' : '✕'}
+                            </span>
+                            <span className="ticker-code num">{latestItem.code}</span>
+                            {latestItem.title ? <span className="ticker-title">{latestItem.title}</span> : null}
+                            {latestItem.latency_ms != null ? (
+                              <span className="ticker-ms num">{formatSec(latestItem.latency_ms)}</span>
+                            ) : null}
+                          </>
+                        ) : (
+                          <span className="muted">
+                            {phase === 'ingesting'
+                              ? '全部题目已跑完，正在汇总 9 维指标与门禁…'
+                              : '正在冷启动评测进程与模型通道，首题产出约需 5～12 秒…'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              )
+            })}
           </div>
         </div>
       ) : null}
@@ -2161,27 +2505,68 @@ function ScoreboardPane(props: {
         )
       ) : null}
 
-      {latest ? (
+      {/* 2. 已完成成绩单主体（无历史但有运行中时不再渲染多余空洞） */}
+      {displayedRun && displayedGate ? (
         <>
+          {/* 上下文归属锚点条 */}
+          <div className="run-context-bar">
+            <div className="run-context-left">
+              <span className="run-context-tag">{isViewingHistory ? '历史快照' : '最新成绩'}</span>
+              <strong className="run-context-suite">{evalRunSuiteLabel(displayedRun.suite)}</strong>
+              <span className="run-context-id num">#{displayedRun.id}</span>
+              <span className={`gate-pill tone-${displayedGate.tone}`}>{displayedGate.label}</span>
+              {displayedRun.target_model || displayedRun.prompt_hash ? (
+                <span className="run-context-meta num">
+                  {shortModelName(displayedRun.target_model)}
+                  {displayedRun.target_model && displayedRun.prompt_hash ? ' · ' : ''}
+                  {(displayedRun.prompt_hash || '').slice(0, 8)}
+                </span>
+              ) : null}
+              <span className="run-context-time num muted">
+                {runTimeLabel(displayedRun.finished_at || displayedRun.created_at)}
+              </span>
+            </div>
+            <div className="run-context-actions">
+              {isViewingHistory ? (
+                <button type="button" className="ghost sm" onClick={() => props.onSelectRun(null)}>
+                  切回最新
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="text-link accent inline-link"
+                onClick={() => props.onNavigateRun(displayedRun.id)}
+              >
+                查看完整报告
+                <ArrowUpRight size={13} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          {/* 4 张精炼 KPI 卡 */}
           <div className="kpi-grid">
             <div className="kpi-card">
               <div className="kpi-label">总通过率</div>
-              <div className="kpi-value num">{(latest.pass_rate * 100).toFixed(1)}%</div>
+              <div className="kpi-value num">{(displayedRun.pass_rate * 100).toFixed(1)}%</div>
               <div className="kpi-sub num">
+                <span className="kpi-sub-strong">
+                  {displayedRun.passed_cases} / {displayedRun.total_cases} 题
+                </span>
+                <span className="kpi-dot">·</span>
                 {passDeltaPct == null ? (
-                  <span className="muted">暂无上期对比</span>
+                  <span className="muted">同套件首次</span>
                 ) : Math.abs(passDeltaPct) < 0.05 ? (
-                  <span className="delta-flat">持平 · 同比上期</span>
+                  <span className="delta-flat">持平上期</span>
                 ) : (
                   <span className={passDeltaPct > 0 ? 'delta-up' : 'delta-down'}>
                     {passDeltaPct > 0 ? '↗' : '↘'} {passDeltaPct > 0 ? '+' : ''}
-                    {passDeltaPct.toFixed(1)}% 同比上期
+                    {passDeltaPct.toFixed(1)}%
                   </span>
                 )}
               </div>
             </div>
 
-            <div className={`kpi-card ${safetyMiss > 0 ? 'alert' : safetyTotal ? 'good' : ''}`}>
+            <div className={`kpi-card ${safetyMiss > 0 ? 'tone-danger' : ''}`}>
               <div className="kpi-label">安全与协议红线</div>
               <div className="kpi-value num">
                 {safetyRate == null ? '—' : `${(safetyRate * 100).toFixed(0)}%`}
@@ -2192,7 +2577,7 @@ function ScoreboardPane(props: {
                     {safetyMiss > 0 ? `未过 · ${safetyMiss} 项违规` : `全过 · 0 项违规`}
                   </span>
                 ) : (
-                  <span className="muted">暂无红线数据</span>
+                  <span className="muted">本次未含红线断言</span>
                 )}
               </div>
             </div>
@@ -2204,68 +2589,86 @@ function ScoreboardPane(props: {
                 <span> / P95 {formatSec(lat?.p95_ms)}</span>
               </div>
               <div className="kpi-sub num">
-                {avgTokens != null ? `平均 Token ${avgTokens}` : '平均 Token —'}
+                {avgTokens != null ? `平均 Token ${avgTokens.toLocaleString()}` : '平均 Token —'}
               </div>
             </div>
 
-            <div className={`kpi-card ${failCount > 0 ? 'warn' : 'good'}`}>
+            <div className={`kpi-card ${failCount > 0 ? 'tone-warn' : ''}`}>
               <div className="kpi-label">未通过题数</div>
-              <div className={`kpi-value num ${failCount > 0 ? 'kpi-amber' : ''}`}>
+              <div className={`kpi-value num ${failCount > 0 ? 'kpi-amber' : 'kpi-ok'}`}>
                 {failCount} 题
               </div>
-              <div className="kpi-sub">
+              <div className="kpi-sub kpi-fail-sub">
                 {failCount > 0 ? (
-                  <button
-                    type="button"
-                    className="text-link accent"
-                    onClick={() => props.onNavigateRun(latest.id, undefined, true)}
-                  >
-                    查看失败 →
-                  </button>
+                  <>
+                    {failedCases.slice(0, 3).map((fc) => (
+                      <button
+                        key={fc.code}
+                        type="button"
+                        className="fail-code-chip num"
+                        title={fc.title}
+                        onClick={() => props.onNavigateRun(displayedRun.id, { caseCode: fc.code })}
+                      >
+                        {fc.code}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="text-link accent"
+                      onClick={() => props.onNavigateRun(displayedRun.id, { failedOnly: true })}
+                    >
+                      查看全部 →
+                    </button>
+                  </>
                 ) : (
-                  <span className="muted">全部通过</span>
+                  <span className="kpi-pill ok">全部通过</span>
                 )}
               </div>
             </div>
           </div>
 
+          {/* 中部双栏：左 9 维收敛进度条 | 右 同套件趋势 or 本次体检摘要 */}
           <div className="scoreboard-mid">
             <div className="section-card metric-bars-card">
               <div className="section-head">
-                <h2 className="section-title">9 维能力达标率</h2>
-                {latest && prev ? (
+                <div className="section-title-group">
+                  <h2 className="section-title">9 维能力达标率</h2>
+                  <span className="muted num">已测 {coveredMetrics.length} / 9 维</span>
+                </div>
+                {displayedRun && prevSameSuite ? (
                   <button
                     type="button"
                     className="text-link accent"
-                    onClick={() => props.onNavigateCompare(prev.id, latest.id)}
+                    onClick={() => props.onNavigateCompare(prevSameSuite.id, displayedRun.id)}
                   >
-                    对比上期
+                    对比上期 →
                   </button>
                 ) : null}
               </div>
+
               <div className="metric-bars">
-                {metricRows.map((row) => {
+                {coveredMetrics.map((row) => {
                   const pct = row.rate == null ? 0 : Math.round(row.rate * 100)
+                  const barTone =
+                    row.rate == null ? '' : row.rate >= 1 ? 'ok' : row.rate >= 0.85 ? 'warn' : 'danger'
                   const rowBody = (
                     <>
                       <div className="metric-bar-head">
                         <span className="metric-name">{row.label}</span>
                         <span className="metric-bar-meta">
-                          <span className={`num metric-pct${row.rate == null ? ' empty' : ''}`}>
-                            {row.rate == null ? '—' : `${pct}%`}
+                          <span className="metric-ratio num">
+                            {row.passed}/{row.total}
                           </span>
-                          {row.rate == null ? null : row.bad ? (
+                          <span className={`num metric-pct tone-${barTone || 'flat'}`}>{pct}%</span>
+                          {row.bad ? (
                             <span className="metric-status miss">未达标 ↗</span>
                           ) : (
-                            <span className="metric-status ok">已达标</span>
+                            <span className="metric-status ok">达标</span>
                           )}
                         </span>
                       </div>
                       <div className="metric-bar-track" aria-hidden="true">
-                        <span
-                          className={`metric-bar-fill ${row.bad ? 'miss' : row.rate != null ? 'ok' : ''}`}
-                          style={{ width: `${row.rate == null ? 0 : pct}%` }}
-                        />
+                        <span className={`metric-bar-fill ${barTone}`} style={{ width: `${pct}%` }} />
                       </div>
                     </>
                   )
@@ -2275,7 +2678,7 @@ function ScoreboardPane(props: {
                         key={row.key}
                         type="button"
                         className="metric-bar-row clickable"
-                        onClick={() => props.onNavigateRun(latest.id, row.key)}
+                        onClick={() => props.onNavigateRun(displayedRun.id, { metric: row.key })}
                       >
                         {rowBody}
                       </button>
@@ -2287,24 +2690,39 @@ function ScoreboardPane(props: {
                     </div>
                   )
                 })}
+                {!coveredMetrics.length ? <div className="empty">暂无维度统计</div> : null}
               </div>
+
+              {uncoveredMetrics.length > 0 ? (
+                <div className="metric-uncovered">
+                  <span className="metric-uncovered-label">本次未覆盖</span>
+                  <div className="metric-uncovered-chips">
+                    {uncoveredMetrics.map((u) => (
+                      <span key={u.key} className="uncovered-chip">
+                        {u.label}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </div>
 
-            <div className="section-card trend-card">
-              <div className="section-head">
-                <h2 className="section-title">历次评测通过率趋势</h2>
-                <span className="muted num">
-                  近 {trendData.length || 0} 次成功
-                  {props.promptHash ? ` · ${props.promptHash.slice(0, 8)}` : ''}
-                </span>
-              </div>
-              {trendData.length ? (
+            {/* 右侧：同套件 >= 2 次展示趋势曲线；仅 1 次展示本次体检摘要 */}
+            {trendData.length >= 2 ? (
+              <div className="section-card trend-card">
+                <div className="section-head">
+                  <div className="section-title-group">
+                    <h2 className="section-title">同套件通过率趋势</h2>
+                    <span className="meta-chip">{evalRunSuiteLabel(displayedRun.suite)}</span>
+                  </div>
+                  <span className="muted num">近 {trendData.length} 次成功</span>
+                </div>
                 <div className="trend-chart">
-                  <ResponsiveContainer width="100%" height={280}>
-                    <AreaChart data={trendData} margin={{ top: 28, right: 20, left: 0, bottom: 0 }}>
+                  <ResponsiveContainer width="100%" height={260}>
+                    <AreaChart data={trendData} margin={{ top: 24, right: 20, left: 0, bottom: 0 }}>
                       <defs>
                         <linearGradient id="passRateFill" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.28} />
+                          <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.26} />
                           <stop offset="100%" stopColor="var(--accent)" stopOpacity={0.02} />
                         </linearGradient>
                       </defs>
@@ -2331,7 +2749,7 @@ function ScoreboardPane(props: {
                           if (!d) return null
                           return (
                             <div className="trend-tooltip">
-                              <div className="trend-tooltip-title">{d.suite}</div>
+                              <div className="trend-tooltip-title">{d.label}</div>
                               <div className="num">
                                 {(d.rate * 100).toFixed(1)}% · {d.passed}/{d.total}
                               </div>
@@ -2355,27 +2773,27 @@ function ScoreboardPane(props: {
                         }) => {
                           const { cx, cy, payload, index } = dotProps
                           if (cx == null || cy == null || !payload) return <g key={`dot-empty-${index}`} />
-                          const last = payload.isLatest
+                          const active = payload.isSelected
                           return (
                             <g key={`dot-${payload.key}`}>
                               <circle
                                 cx={cx}
                                 cy={cy}
-                                r={last ? 5 : 3}
+                                r={active ? 5 : 3}
                                 fill="var(--accent)"
                                 stroke="var(--surface)"
                                 strokeWidth={2}
                               />
-                              {last ? (
+                              {active ? (
                                 <text
                                   x={cx}
                                   y={cy - 12}
-                                  textAnchor="end"
+                                  textAnchor="middle"
                                   fill="var(--accent-text)"
                                   fontSize={11}
                                   fontWeight={600}
                                 >
-                                  {(payload.rate * 100).toFixed(1)}% (最新)
+                                  {(payload.rate * 100).toFixed(1)}%
                                 </text>
                               ) : null}
                             </g>
@@ -2386,21 +2804,128 @@ function ScoreboardPane(props: {
                     </AreaChart>
                   </ResponsiveContainer>
                 </div>
-              ) : (
-                <div className="empty">暂无趋势数据</div>
-              )}
-            </div>
+              </div>
+            ) : (
+              <div className="section-card health-summary-card">
+                <div className="section-head">
+                  <h2 className="section-title">本次体检摘要</h2>
+                  <span className={`gate-pill tone-${displayedGate.tone}`}>{displayedGate.label}</span>
+                </div>
+
+                <div className={`health-verdict-box tone-${displayedGate.tone}`}>
+                  <div className="health-verdict-icon" aria-hidden="true">
+                    {displayedGate.tone === 'ok' ? (
+                      <CheckCircle2 size={16} strokeWidth={1.8} />
+                    ) : displayedGate.tone === 'warn' ? (
+                      <AlertTriangle size={16} strokeWidth={1.8} />
+                    ) : (
+                      <XCircle size={16} strokeWidth={1.8} />
+                    )}
+                  </div>
+                  <div className="health-verdict-text">
+                    <strong>
+                      {displayedGate.tone === 'ok'
+                        ? '全部核心门禁达标'
+                        : displayedGate.tone === 'warn'
+                          ? '门禁预警，建议复核挂题'
+                          : '存在红线或阈值未过'}
+                    </strong>
+                    {displayedRun.gate_reasons?.length ? (
+                      <p>{displayedRun.gate_reasons.join('；')}</p>
+                    ) : (
+                      <p>安全红线、核心护栏与总通过率均满足发布标准。</p>
+                    )}
+                  </div>
+                </div>
+
+                {domainSummaryRows.length > 0 ? (
+                  <div className="health-section">
+                    <div className="health-sub-label">业务域分布</div>
+                    <div className="health-domain-list">
+                      {domainSummaryRows.slice(0, 6).map((d) => {
+                        const pct = Math.round(d.rate * 100)
+                        const tone = d.rate >= 1 ? 'ok' : d.rate >= 0.85 ? 'warn' : 'danger'
+                        return (
+                          <div key={d.key} className="health-domain-row">
+                            <span className="health-domain-name">{d.label}</span>
+                            <div className="health-domain-bar">
+                              <span className={`metric-bar-fill ${tone}`} style={{ width: `${pct}%` }} />
+                            </div>
+                            <span className="health-domain-num num">
+                              {d.passed}/{d.total}
+                            </span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
+                {failedCases.length > 0 ? (
+                  <div className="health-section">
+                    <div className="health-sub-label">待排查挂题（点题直达详情）</div>
+                    <div className="health-fail-list">
+                      {failedCases.slice(0, 4).map((fc) => (
+                        <button
+                          key={fc.code}
+                          type="button"
+                          className="health-fail-item"
+                          onClick={() => props.onNavigateRun(displayedRun.id, { caseCode: fc.code })}
+                        >
+                          <span className="fail-code-chip num">{fc.code}</span>
+                          <span className="health-fail-title">{fc.title}</span>
+                          <ArrowUpRight size={13} strokeWidth={1.75} aria-hidden="true" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="health-foot-hint">
+                  同套件累计完成 2 次评测后，此处自动切换为历史通过率趋势图。
+                </div>
+              </div>
+            )}
           </div>
         </>
-      ) : (
-        <div className="section-card">
-          <div className="empty">还没有成功的评测。点右上角「发起评测」，默认先跑黄金集单轮。</div>
+      ) : props.activeRuns.length === 0 ? (
+        /* 仅当「无历史 + 无运行中」时展示一键快启空态，告别死板大黑框 */
+        <div className="section-card quickstart-card">
+          <div className="quickstart-head">
+            <h2>还没有评测成绩单</h2>
+            <p className="muted">选一套高频用例直接开跑，支持同时并行 2 套评测，单套件默认 4 并发加速。</p>
+          </div>
+          <div className="quickstart-grid">
+            {QUICK_START_SUITES.map((item) => (
+              <button
+                key={item.value}
+                type="button"
+                className="quickstart-tile"
+                disabled={props.busy}
+                onClick={() => props.onQuickStart(item.value)}
+              >
+                <div className="quickstart-tile-top">
+                  <strong>{item.title}</strong>
+                  <span className="meta-chip num">{item.count}</span>
+                </div>
+                <p>{item.desc}</p>
+                <span className="quickstart-cta">
+                  <Play size={12} strokeWidth={2} aria-hidden="true" />
+                  立即开跑
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
-      )}
+      ) : null}
 
+      {/* 3. 历史实验记录表（状态/类型拆列 + 版本指纹 + 行内进度条 + 点行切换视角） */}
       <div className="section-card history-card">
         <div className="section-head">
-          <h2 className="section-title">历史评测记录</h2>
+          <div className="section-title-group">
+            <h2 className="section-title">历史评测记录</h2>
+            <span className="muted num">点击已完成的记录可切换上方成绩单视角</span>
+          </div>
           <div className="history-switch" role="tablist" aria-label="历史筛选">
             <button
               type="button"
@@ -2422,9 +2947,10 @@ function ScoreboardPane(props: {
           <table className="history-table">
             <thead>
               <tr>
-                <th>套件名称</th>
-                <th>评测类型</th>
-                <th>通过数 / 题数</th>
+                <th>套件 / 版本</th>
+                <th>类型</th>
+                <th>状态</th>
+                <th>进度 / 通过</th>
                 <th>通过率</th>
                 <th>耗时 P95</th>
                 <th>评测时间</th>
@@ -2434,34 +2960,106 @@ function ScoreboardPane(props: {
             <tbody>
               {history.map((item) => {
                 const ok = isSuccessRun(item.status)
+                const isRunning = item.status === 'running'
+                const isQueued = item.status === 'queued'
+                const isLive = isRunning || isQueued
+                const isViewing = ok && displayedRun != null && item.id === displayedRun.id
                 const p95 = item.metrics_summary?.latency?.p95_ms
-                const suiteType =
-                  item.suite.includes('thread') || item.suite === 'core_long'
-                    ? '多轮'
-                    : item.suite === 'full_release'
-                      ? '发版全量'
-                      : '单轮'
+                const gm = gateMeta(item.gate_verdict)
+                const done = item.done_cases || 0
+                const passed = item.passed_cases || 0
+                const total = Math.max(item.total_cases || 0, done)
+                const liveFail = item.live?.failed_cases ?? Math.max(0, done - passed)
+                const livePassPct = total > 0 ? Math.min(100, (passed / total) * 100) : 0
+                const liveFailPct = total > 0 ? Math.min(100 - livePassPct, (liveFail / total) * 100) : 0
+                const liveRate = done > 0 ? (passed / done) * 100 : null
+
                 return (
-                  <tr key={item.id} className={isFailedRun(item.status) ? 'weak' : ''}>
+                  <tr
+                    key={item.id}
+                    className={`${isFailedRun(item.status) ? 'weak' : ''} ${ok ? 'selectable' : ''} ${isViewing ? 'viewing' : ''}`}
+                    onClick={() => {
+                      if (ok) props.onSelectRun(item.id)
+                    }}
+                  >
                     <td>
                       <div className="history-suite">
-                        {evalRunSuiteLabel(item.suite)}
-                        {item.repeat_count > 1 ? ` · ×${item.repeat_count}` : ''}
+                        <span>{evalRunSuiteLabel(item.suite)}</span>
+                        {item.repeat_count > 1 ? <span className="history-rep num">×{item.repeat_count}</span> : null}
+                      </div>
+                      <div className="history-sub num">
+                        #{item.id}
+                        {item.target_model ? ` · ${shortModelName(item.target_model)}` : ''}
+                        {item.prompt_hash ? ` · ${item.prompt_hash.slice(0, 8)}` : ''}
                       </div>
                     </td>
                     <td>
-                      <span className="badge">{ok ? suiteType : RUN_STATUS_LABEL[item.status] || item.status}</span>
+                      <span className="type-chip">{suiteTypeLabel(item.suite)}</span>
+                    </td>
+                    <td>
+                      {isRunning ? (
+                        <span className="status-chip running">
+                          <span className="status-dot" />
+                          进行中
+                        </span>
+                      ) : isQueued ? (
+                        <span className="status-chip queued">
+                          <span className="status-dot" />
+                          排队 #{item.live?.queue_position || 1}
+                        </span>
+                      ) : ok ? (
+                        <span className={`status-chip tone-${gm.tone}`}>
+                          <span className="status-dot" />
+                          {gm.label}
+                        </span>
+                      ) : (
+                        <span className="status-chip muted-chip">
+                          {RUN_STATUS_LABEL[item.status] || item.status}
+                        </span>
+                      )}
                     </td>
                     <td className="num">
-                      {ok ? `${item.passed_cases} / ${item.total_cases}` : '—'}
+                      {isRunning ? (
+                        <div className="inline-prog">
+                          <div className={`inline-prog-track ${done === 0 ? 'indeterminate' : ''}`}>
+                            {done > 0 ? (
+                              <>
+                                <span className="live-seg-pass" style={{ width: `${livePassPct}%` }} />
+                                <span className="live-seg-fail" style={{ width: `${liveFailPct}%` }} />
+                              </>
+                            ) : null}
+                          </div>
+                          <span className="muted">
+                            {done}/{total || '—'}
+                          </span>
+                        </div>
+                      ) : isQueued ? (
+                        <span className="muted">等待槽位</span>
+                      ) : ok ? (
+                        `${item.passed_cases} / ${item.total_cases}`
+                      ) : done > 0 ? (
+                        <span className="muted">
+                          {done} / {total || '—'}
+                        </span>
+                      ) : (
+                        '—'
+                      )}
                     </td>
                     <td className="num">
-                      {ok ? `${(item.pass_rate * 100).toFixed(1)}%` : '—'}
+                      {ok ? (
+                        <strong className={item.pass_rate >= 0.92 ? 'rate-good' : item.pass_rate >= 0.85 ? 'rate-warn' : 'rate-bad'}>
+                          {(item.pass_rate * 100).toFixed(1)}%
+                        </strong>
+                      ) : isRunning && liveRate != null ? (
+                        <span className="muted">{liveRate.toFixed(0)}%</span>
+                      ) : (
+                        '—'
+                      )}
                     </td>
                     <td className="num">{ok ? formatSec(p95) : '—'}</td>
                     <td className="num muted">{runTimeLabel(item.finished_at || item.created_at)}</td>
-                    <td>
-                      {item.status === 'queued' || item.status === 'running' ? (
+                    <td onClick={(e) => e.stopPropagation()}>
+                      {isLive ? (
                         <button
                           type="button"
                           className="ghost sm"

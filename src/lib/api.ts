@@ -1551,6 +1551,7 @@ export type EvalSuiteCase = {
   title?: string
   description: string
   tags: string[]
+  domain?: string | null
   dims: string[]
   p0: boolean
   question: string
@@ -1579,6 +1580,26 @@ export type EvalMetricStat = {
   rate: number | null
 }
 
+export type EvalRunLiveItem = {
+  code: string
+  title: string
+  passed: boolean
+  latency_ms?: number | null
+}
+
+export type EvalRunLiveTelemetry = {
+  phase: 'queued' | 'booting' | 'running' | 'ingesting' | string
+  concurrency: number
+  queue_position: number
+  failed_cases: number
+  started_at?: string | null
+  elapsed_sec?: number | null
+  eta_sec?: number | null
+  current_part?: number
+  total_parts?: number
+  recent_items?: EvalRunLiveItem[]
+}
+
 export type EvalRunMetricsSummary = {
   metrics?: Record<string, EvalMetricStat>
   domains?: Record<
@@ -1590,6 +1611,20 @@ export type EvalRunMetricsSummary = {
       metrics?: Record<string, EvalMetricStat>
     }
   >
+  domain_groups?: Record<
+    string,
+    {
+      passed: number
+      total: number
+      rate: number | null
+    }
+  >
+  failed_cases?: Array<{
+    code: string
+    title: string
+    domain: string
+    p0?: boolean
+  }>
   top_fail_labels?: Array<{ label: string; count: number }>
   latency?: { p50_ms: number | null; p95_ms: number | null; avg_ms: number | null }
   token_usage?: { prompt: number; completion: number; total: number }
@@ -1618,6 +1653,7 @@ export type EvalRunRecord = {
   error?: string | null
   created_at?: string | null
   finished_at?: string | null
+  live?: EvalRunLiveTelemetry | null
 }
 
 export type EvalRunItemRecord = {
@@ -1670,6 +1706,8 @@ export type EvalRunItemRecord = {
     card?: Record<string, unknown> | null
     adopted?: Record<string, unknown> | null
     profile?: Record<string, unknown> | null
+    langfuse?: AiOpsLangfuseLink | null
+    tool_calls?: string[]
   }
 }
 
@@ -1765,6 +1803,7 @@ export function startEvalRun(payload: {
   tier_filter?: string | null
   domain_filter?: string | null
   repeat_count?: number
+  concurrency?: number
 }) {
   return request<EvalRunRecord>('/api/admin/ai-ops/eval-runs', {
     method: 'POST',
