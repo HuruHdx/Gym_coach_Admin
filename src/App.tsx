@@ -4,6 +4,7 @@ import { isAuthed } from './lib/auth'
 import { DashboardPage } from './pages/DashboardPage'
 import { ExerciseDetailPage } from './pages/ExerciseDetailPage'
 import { ExercisesPage } from './pages/ExercisesPage'
+import { FoodsPage } from './pages/FoodsPage'
 import { LoginPage } from './pages/LoginPage'
 import { MediaPoolPage } from './pages/MediaPoolPage'
 import { PlanDetailPage } from './pages/PlanDetailPage'
@@ -35,6 +36,7 @@ export default function App() {
           <Route path="/media-pool" element={<MediaPoolPage />} />
           <Route path="/plans" element={<PlansPage />} />
           <Route path="/plans/:id" element={<PlanDetailPage />} />
+          <Route path="/foods" element={<FoodsPage />} />
           <Route path="/studio" element={<StudioPage />} />
           <Route path="/video-studio" element={<Navigate to="/studio" replace />} />
           <Route path="/eval" element={<AiOpsPage />} />

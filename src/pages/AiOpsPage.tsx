@@ -82,7 +82,7 @@ const RUN_CASE_COUNT: Record<string, number> = {
   smoke: 46,
   core_long: 17,
   full_release: 75,
-  nutrition_v2: 12,
+  nutrition_v2: 16,
 }
 
 const SCOPE_CHOICES = [
@@ -100,9 +100,9 @@ const SCOPE_CHOICES = [
   },
   {
     value: 'nutrition_v2',
-    title: '二期营养联动（12 题）',
+    title: '二期营养联动（16 题）',
     badge: 'B-2 专项',
-    hint: '专项测饮食记账、配餐、忌口硬拦、剩余预算与安全兜底（NU-10~21）',
+    hint: '专项测饮食记账、配餐、忌口硬拦、剩余预算与安全兜底（NU-10~25）',
   },
   {
     value: 'full_release',
@@ -129,7 +129,7 @@ const QUICK_START_SUITES = [
   {
     value: 'nutrition_v2',
     title: '二期营养联动',
-    count: '12 题',
+    count: '16 题',
     desc: '专测饮食记账、配餐、忌口硬拦与极端节食兜底',
     badge: 'B-2 专项',
   },

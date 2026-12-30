@@ -10,6 +10,7 @@ import {
   PanelLeftOpen,
   Settings,
   Sparkles,
+  Utensils,
 } from 'lucide-react'
 import { fetchAdminHealth, type AdminHealth } from '../lib/api'
 import { clearSession, getUsername } from '../lib/auth'
@@ -27,6 +28,7 @@ const NAV = [
   { to: '/dashboard', label: '工作台', icon: LayoutDashboard },
   { to: '/exercises', label: '动作库', icon: Dumbbell },
   { to: '/plans', label: '计划模板', icon: Library },
+  { to: '/foods', label: '食物库', icon: Utensils },
   { to: '/studio', label: '内容工坊', icon: Sparkles },
   { to: '/eval', label: '评测中心', icon: ClipboardCheck },
 ]

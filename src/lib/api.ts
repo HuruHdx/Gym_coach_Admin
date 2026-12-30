@@ -1935,4 +1935,140 @@ export function fetchRuntimeAnomalies(params: {
   return request<RuntimeAnomaliesResult>(`/api/admin/ai-ops/anomalies?${q}`)
 }
 
+export type AdminFoodCookState = 'raw' | 'cooked' | 'ready'
+export type AdminFoodScope = 'all' | 'core' | 'extended' | 'custom'
+
+export type AdminFoodServingUnit = {
+  unit: string
+  grams: number
+  hint?: string | null
+}
+
+export type AdminFoodItem = {
+  id: number
+  food_code: string
+  name_zh: string
+  aliases: string[]
+  category: string
+  cook_state: AdminFoodCookState | string
+  kcal: number
+  protein_g: number
+  carb_g: number
+  fat_g: number
+  fiber_g?: number | null
+  gi?: number | null
+  sodium_mg?: number | null
+  is_core: boolean
+  icon_key: string
+  icon_url: string
+  custom_image_url?: string | null
+  source: string
+  is_customized: boolean
+  servings?: AdminFoodServingUnit[] | null
+}
+
+export type AdminFoodListResult = {
+  total: number
+  page: number
+  page_size: number
+  counts: {
+    all: number
+    core: number
+    extended: number
+    custom: number
+  }
+  categories: string[]
+  items: AdminFoodItem[]
+}
+
+export type AdminFoodQuery = {
+  q?: string
+  category?: string
+  scope?: AdminFoodScope
+  cook_state?: AdminFoodCookState
+  page?: number
+  page_size?: number
+}
+
+export type AdminFoodCreatePayload = {
+  name_zh: string
+  aliases?: string[]
+  category: string
+  cook_state: AdminFoodCookState
+  kcal: number
+  protein_g: number
+  carb_g: number
+  fat_g: number
+  fiber_g?: number | null
+  gi?: number | null
+  sodium_mg?: number | null
+  is_core?: boolean
+  icon_key?: string | null
+  servings?: AdminFoodServingUnit[] | null
+}
+
+export type AdminFoodPatchPayload = Partial<AdminFoodCreatePayload>
+
+export function foodImgSrc(item: Pick<AdminFoodItem, 'custom_image_url' | 'icon_url'>): string | null {
+  const custom = (item.custom_image_url || '').trim()
+  if (custom) {
+    if (custom.startsWith('http://') || custom.startsWith('https://')) return custom
+    if (custom.startsWith('/')) return `${API_BASE}${custom}`
+    return `${API_BASE}/${custom}`
+  }
+  const icon = (item.icon_url || '').trim()
+  if (!icon) return null
+  if (icon.startsWith('/foods/')) return icon
+  return mediaSrc(icon)
+}
+
+export function fetchAdminFoods(query: AdminFoodQuery = {}) {
+  const params = new URLSearchParams()
+  Object.entries(query).forEach(([key, value]) => {
+    if (value === undefined || value === null || value === '') return
+    params.set(key, String(value))
+  })
+  const qs = params.toString()
+  return request<AdminFoodListResult>(`/api/admin/foods${qs ? `?${qs}` : ''}`)
+}
+
+export function fetchAdminFood(foodId: number) {
+  return request<AdminFoodItem>(`/api/admin/foods/${foodId}`)
+}
+
+export function createAdminFood(payload: AdminFoodCreatePayload) {
+  return request<AdminFoodItem>('/api/admin/foods', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function patchAdminFood(foodId: number, payload: AdminFoodPatchPayload) {
+  return request<AdminFoodItem>(`/api/admin/foods/${foodId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function uploadAdminFoodImage(foodId: number, file: File) {
+  const form = new FormData()
+  form.append('file', file)
+  return request<AdminFoodItem>(`/api/admin/foods/${foodId}/image`, {
+    method: 'POST',
+    body: form,
+  })
+}
+
+export function deleteAdminFoodImage(foodId: number) {
+  return request<AdminFoodItem>(`/api/admin/foods/${foodId}/image`, {
+    method: 'DELETE',
+  })
+}
+
+export function deleteAdminFood(foodId: number) {
+  return request<{ ok: boolean; id: number; unlinked_entries: number }>(`/api/admin/foods/${foodId}`, {
+    method: 'DELETE',
+  })
+}
+
 export { API_BASE }

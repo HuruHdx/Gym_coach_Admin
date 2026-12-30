@@ -6,7 +6,7 @@ export const EVAL_RUN_SUITE_LABEL: Record<string, string> = {
   core_single: '单轮核心',
   fat_loss: '减脂专项',
   multi_intent: '多意图',
-  nutrition_v2: '二期营养联动（12 题）',
+  nutrition_v2: '二期营养联动（16 题）',
 }
 
 export const EVAL_NINE_METRICS: Array<[string, string]> = [
