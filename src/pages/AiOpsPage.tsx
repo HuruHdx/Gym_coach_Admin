@@ -171,6 +171,10 @@ const RUN_STATUS_LABEL: Record<string, string> = {
 }
 
 const TAG_LABEL: Record<string, string> = {
+  bad_answer: '答非所问',
+  bad_plan: '课表不合理',
+  slow: '回复太慢',
+  wrong_topic: '分流错',
   wrong_exercise: '动作不合适',
   wrong_route: '理解错意图',
   missing_info: '回答遗漏',
